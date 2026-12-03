@@ -91,5 +91,16 @@
   "networks": {"wifi": {"nic": "user"}},
   "usb": {"stick": {"bus": "usb-bus.1"}},
   "adb": {"network": true, "guest_port": 5555, "arch": "aarch64", "uart": 1}
+ },
+ "creator5": {
+  "name": "Creator 5 mainboard", "soc": "Ingenic X2600", "family": "ingenic-x2600",
+  "emulator": "qemu-system-mipsel", "machine": "creator5",
+  "uarts": 8, "console": 0, "rotate": null, "tb_size": 1024,
+  "image": "flashforge-creator5",
+  "data": {"partition": "mmcblk0p7", "overlay": "usr/data"},
+  "networks": {"wifi": {"nic": "user"}},
+  "shell": {"uart": 3, "option": ""},
+  "adb": {"network": true, "guest_port": 5555, "arch": "mips"},
+  "chips": {"bootloader": true, "writable": true}
  }
 }
