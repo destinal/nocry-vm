@@ -63,6 +63,7 @@
 #include "gd32f303.h"
 #include "gd32h737.h"
 #include "rp2040.h"
+#include "n32g4xx.h"
 #include "creality_cfs.h"
 #include <math.h>
 #endif
@@ -2196,6 +2197,14 @@ typedef struct BoardDesc {
     int at32[NMCU];                     /* an Artery chip (the Snapmaker U1's): AT32_F403A, AT32_F415 (at32.c); 0: not one */
     bool rp2040[NMCU];                  /* a Raspberry Pi RP2040 (the BTT Eddy's; rp2040.c), on USB; pins gpio0-29 */
     /*
+     * The FlashForge Creator 5's chips: "family": "n32g455" / "n32g430" (n32g4xx.c), and its
+     * mainboard's "gd32h737" with "board": "creator5" (gd32h737.c: USART0, its motors' routes).
+     * Their firmware is a .hex, which says where it goes.  "boot_stage": false starts an N32's
+     * application directly instead of FlashForge's boot stage holding it until it is woken.
+     */
+    bool creator5[NMCU];
+    bool no_boot_stage[NMCU];
+    /*
      * CoreXY: the X and Y entries are the two belt motors, A = x + y and B = x - y.
      * Sensorless: no end switches; a motor that is driven against the end of its travel
      * stalls and its driver says so on its DIAG pin.
@@ -2514,6 +2523,10 @@ typedef struct Driver {
     bool diag_low;
     uint8_t spi_in[5], spi_out[5];
     int spi_n;
+    /* on a chip's serial port (board_uart_out()): the datagram coming, the answer going, after a while */
+    uint8_t ubuf[8], ureply[8];
+    int ulen, uart;
+    QEMUTimer *uart_timer;
 } Driver;
 
 typedef struct Gauge {
@@ -3385,16 +3398,11 @@ static void driver_datagram(Driver *d, const uint8_t *msg, int len, uint64_t bt,
     d->read_waits = true;
 }
 
-/* the chip let go of the line at `now` to listen: the answer to its read */
-static void driver_answer(Driver *d, uint64_t now)
+/* the answer to a read of `reg`: sync, master address, register, value, CRC */
+static void driver_reply(Driver *d, int reg, uint8_t ans[8])
 {
-    GD32State *mcu = pin_mcu(d->board, d->tx_pin);
-    uint64_t bt = d->read_bt;
-    uint8_t ans[8];
-    uint32_t v;
-    int i, reg = d->read_reg;
+    uint32_t v = d->reg[reg];
 
-    v = d->reg[reg];
     if (reg == IOIN) {
         v = d->version << 24 | 0x40;
     } else if (reg == DRV_STATUS) {
@@ -3405,6 +3413,17 @@ static void driver_answer(Driver *d, uint64_t now)
     ans[2] = reg;
     stl_be_p(ans + 3, v);
     ans[7] = tmc_crc(ans, 7);
+}
+
+/* the chip let go of the line at `now` to listen: the answer to its read */
+static void driver_answer(Driver *d, uint64_t now)
+{
+    GD32State *mcu = pin_mcu(d->board, d->tx_pin);
+    uint64_t bt = d->read_bt;
+    uint8_t ans[8];
+    int i;
+
+    driver_reply(d, d->read_reg, ans);
     d->bits[0] = d->bits[1] = 0;
     for (i = 0; i < 80; i++) {
         int b = i % 10 == 0 ? 0 : i % 10 == 9 ? 1 : ans[i / 10] >> (i % 10 - 1) & 1;
@@ -3421,6 +3440,46 @@ static void driver_answer(Driver *d, uint64_t now)
     d->nbits = 80;
     d->sent = 0;
     timer_mod(d->timer, gd32_cycles_time(mcu, d->reply_at));
+}
+
+/*
+ * A driver on a chip's own serial port instead of pins the firmware works itself (the Creator
+ * 5's eBoard: its TMC2209 on USART3, which sends on PB10 - FlashForge's firmware and Kalico's
+ * both drive it so): the chip hands over whole bytes (GD32State.uart_out, n32g4xx.c); a
+ * datagram is taken when it is complete (4 bytes a read, 8 a write), and a read answered 50 us
+ * later - after the chip's own echo on the one wire, which it hears itself.
+ */
+static void driver_uart_answer(void *opaque)
+{
+    Driver *d = opaque;
+
+    n32_uart_in(pin_mcu(d->board, d->tx_pin), d->uart, d->ureply, 8);
+}
+
+static void board_uart_out(void *opaque, int uart, uint8_t b)
+{
+    McuLink *l = opaque;
+    BoardState *s = l->board;
+    int tx = l->index << 8 | (uart == 3 ? GD32_PIN('B', 10) : GD32_PIN('A', 2)), i;
+
+    for (i = 0; i < s->d->ndriver; i++) {
+        Driver *d = &s->driver[i];
+
+        if (d->tx_pin != tx || !d->uart_timer || (!d->ulen && b != 0x05)) {
+            continue;
+        }
+        d->ubuf[d->ulen++] = b;
+        if ((d->ulen == 4 && !(d->ubuf[2] & 0x80)) || d->ulen == 8) {
+            driver_datagram(d, d->ubuf, d->ulen, 0, 0);
+            if (d->read_waits) {
+                d->read_waits = false;
+                driver_reply(d, d->read_reg, d->ureply);
+                d->uart = uart;
+                timer_mod(d->uart_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 50 * SCALE_US);
+            }
+            d->ulen = 0;
+        }
+    }
 }
 
 /*
@@ -6781,6 +6840,7 @@ static void board_init(BoardState *s)
             continue;
         }
         dr->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_timer, dr);
+        dr->uart_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_uart_answer, dr);
         tmc_trace = g_strcmp0(scribbler_getenv("TMC_TRACE"), "1") == 0;
         dr->stall_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_stall_end, dr);
         if (dr->rx_pin == dr->tx_pin) {
@@ -6989,7 +7049,8 @@ static char *boards_get_description(Object *obj, Error **errp)
         g_string_append_printf(o, "%s{\"name\": \"%s\", \"family\": \"%s\"}", i ? ", " : "", d->mcu_name[i],
                                d->rp2040[i] ? "rp2040" :
                                d->at32[i] == AT32_F403A ? "at32f403a" : d->at32[i] == AT32_F415 ? "at32f415" :
-                               d->stm32[i] ? "stm32f103" : d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" : "gd32f303");
+                               d->stm32[i] ? "stm32f103" : d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" :
+                               d->family[i] == GD32_N32G455 ? "n32g455" : d->family[i] == GD32_N32G430 ? "n32g430" : "gd32f303");
     }
     g_string_append_printf(o, "], \"corexy\": %s, \"sensorless\": %s, \"travel\": [[%g, %g], [%g, %g]], \"start\": [%g, %g, %g], ",
                            d->corexy ? "true" : "false", d->sensorless ? "true" : "false", d->travel[0][0], d->travel[0][1],
@@ -7303,8 +7364,12 @@ static const BoardDesc *desc_load(const char *path)
                 d->rp2040[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "rp2040");
                 d->at32[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "at32f403a") ? AT32_F403A :
                                    !g_strcmp0(qdict_get_try_str(sub, "family"), "at32f415") ? AT32_F415 : 0;
+                d->creator5[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "board"), "creator5");
+                d->no_boot_stage[d->nmcu] = !qdict_get_try_bool(sub, "boot_stage", true);
                 d->family[d->nmcu++] = !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32e230") ? GD32_E230 :
-                                       !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32h737") ? GD32_H737 : GD32_F303;
+                                       !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32h737") ? GD32_H737 :
+                                       !g_strcmp0(qdict_get_try_str(sub, "family"), "n32g455") ? GD32_N32G455 :
+                                       !g_strcmp0(qdict_get_try_str(sub, "family"), "n32g430") ? GD32_N32G430 : GD32_F303;
             }
         }
     }
@@ -8036,6 +8101,7 @@ static void boards_init(MachineState *machine)
     mcu->count_hz = board_count_hz;
     mcu->count_steady = board_count_steady;
     mcu->line_bytes = board_line_bytes;
+    mcu->uart_out = board_uart_out;
     if (d->rp2040[s->chip]) {
         /* an RP2040 (rp2040.c): its USB cable is the first "serial"; its firmware a .uf2 or the flash's image */
         s->rp = rp2040_init(mcu, OBJECT(machine), d->mcu_name[s->chip], s->chip, s->uid_tag, serial_hd(0));
@@ -8058,6 +8124,7 @@ static void boards_init(MachineState *machine)
     if (s->uid_tag) {
         mcu->uid[10] = s->uid_tag;              /* (before gd32_init(), which puts the number where the program reads it) */
     }
+    mcu->h7_creator5 = d->creator5[s->chip];
     gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip],
               d->stm32[s->chip] || d->at32[s->chip] == AT32_F415 ? NULL : serial_hd(0));
     if (d->behind[s->chip]) {
@@ -8071,6 +8138,14 @@ static void boards_init(MachineState *machine)
     }
     if (machine->kernel_filename && (d->stm32[s->chip] || d->at32[s->chip])) {
         stm32_load(mcu, machine->kernel_filename);  /* (an Artery chip's firmware too is its flash from the start) */
+    } else if (machine->kernel_filename && (d->family[s->chip] == GD32_N32G455 || d->family[s->chip] == GD32_N32G430)) {
+        /* the application where FlashForge's boot stage looks for it; a .hex says so itself */
+        uint32_t app = gd32_load_image(mcu, machine->kernel_filename, d->family[s->chip] == GD32_N32G430 ? N32G430_APP : N32G455_APP);
+
+        n32_set_app(mcu, app, !d->no_boot_stage[s->chip]);
+    } else if (machine->kernel_filename && (d->creator5[s->chip] || g_str_has_suffix(machine->kernel_filename, ".hex"))) {
+        /* a whole image (the Creator 5's mainboard: linked at the start of the flash, no boot loader) */
+        gd32_load_image(mcu, machine->kernel_filename, 0x08000000);
     } else if (machine->kernel_filename) {
         gd32_load_app(mcu, machine->kernel_filename);
     }
