@@ -108,6 +108,8 @@ Page numbers are the PDFs' physical pages.
 - [TMC-API] Analog Devices TMC-API: https://github.com/analogdevicesinc/TMC-API/tree/master/tmc/ic/TMC2209
   (TMC2209.c, TMC2209_HW_Abstraction.h). The TMC2209 datasheet's "UART single wire interface"
   chapter is the primary source; it was not fetched in this review.
+- [ST-LIS] ST, LIS2DW12 datasheet DS11811 Rev 9 (September 2024):
+  https://www.st.com/resource/en/datasheet/lis2dw12.pdf
 
 | # | Fact (items) | Status | Where |
 |---|---|---|---|
@@ -136,6 +138,9 @@ Page numbers are the PDFs' physical pages.
 | V23 | GD32H737 temperature sensor: V25 0.66 V typical, Avg_Slope +1.84 mV/C (the calibration words 819/671, the model's readings: B11, B14) | confirmed (typical values, by characterisation) | [GD-DS] 4.18 Table 4-48 p141 |
 | V24 | N32G455 temperature sensor on ADC1_IN16; V30 1.32 V typical at 30 C, Avg_Slope -4.1 mV/C (B14) | confirmed; Kalico's `temperature_mcu.py` takes 1.32 V for 25 C, so Klipper shows the chip 5 C cooler (on the real chip too) | [N-DS] 2.27 p27, 4.3.25 Table 4-50 p78 |
 | V25 | N32G455 PB0's alternate function TIM3_CH3 (B14) | confirmed | [N-DS] Table 3-1 p37 |
+| V26 | N32G455 SPI1 0x40013000, SPI2 0x40003800, SPI3 0x40003C00; SPI1_NSS/SCK/MISO/MOSI on PA4/PA5/PA6/PA7 (the accelerometer, below) | confirmed | [N-DS] memory map p12, Table 3-1 p36; [N-UM] memory map p49 |
+| V27 | SPI registers CTRL1 0x00, CTRL2 0x04, STS 0x08, DAT 0x0C, CRCPOLY 0x10 (reset 7), I2SPREDIV 0x20 (reset 2); CTRL1 CLKPHA 0, CLKPOL 1, MSEL 2, BR 5:3, SPIEN 6, LSBFF 7, SSEL 8, SSMEN 9, DATFF 11; STS RNE 0, TE 1, OVER 6, BUSY 7, reset 0x0002; OVER cleared by reading DAT then STS (the accelerometer, below) | confirmed | [N-UM] 21.5.1-21.5.6 pp582-587, 21.3.7 p568 |
+| V28 | LIS2DW12: WHO_AM_I (0Fh) 0x44; with the FIFO on, OUT (28h-2Dh) gives the oldest sample and an auto-incremented read rolls back from 0x2D to 0x28; 32 samples; SPI read: bit 7 of the first byte (the accelerometer, below) | confirmed | [ST-LIS] 5.3 p23, 6.2.1, register 0Fh p35 |
 
 ## What rests on firmware behaviour, not on a document
 
@@ -208,3 +213,22 @@ tolerances (2 mm in Y, 1 mm short in X), where in its turn the lock takes hold (
 turn) and where its end switch closes (a quarter of that from the open end), its stroke (12/7 of
 the first turn), the rotor's inertia (2e-5 kg m^2) and friction (2e-4 N m s/rad), the frame half
 a millimetre beyond the configured travel, the build plate's thickness (1 mm).
+
+## Later: the eBoard's accelerometer (2026-12-04)
+
+The N32G455's SPI (n32g4xx.c, "SPI"), the LIS2DW12 on the eBoard's SPI1 (printer_boards.c: the
+existing LIS2DW12 model, now with the read address rolling back from 0x2D to 0x28 while its queue
+is on, and a description's own resonances, "hz"; cfg.rs: an `[lis2dw]` on a hardware `spi_bus`)
+and the vector cases `tools/n32-vectors/n32g455-spi.json` were written for scribbler from facts,
+in our own words; no Kalico code was copied or translated. The register facts are V26-V28 above.
+Facts about the printer and its firmware, and where they came from:
+
+| Fact | Source |
+|---|---|
+| The accelerometer is `[lis2dw]` with `cs_pin: eboard:PA4`, `spi_bus: spi1`, `spi_speed: 4000000`, `axes_map: -x, z, y` (the chip's y points up); `[resonance_tester]` uses it for both axes (`accel_chip: lis2dw`, probe point 130,130,100); `[stepper_resonance_tester]` and the VFA macros use it too | OpenCreator `printer.vibration.cfg` (MIT) |
+| Kalico's `spi1` on an STM32F1-style chip (the N32G455 build) is PA6/PA7/PA5 (MISO, MOSI, SCK); a transfer writes DAT, waits for RNE, reads DAT, and at the end waits for TE with BUSY clear; on the N32G45x it waits 1 us after changing CTRL1 | Kalico `src/stm32/spi.c` |
+| Kalico's host side speaks SPI mode 3, checks WHO_AM_I = 0x44, writes CTRL2 0x06, CTRL6 0x34, FIFO_CTRL 0xC0 and CTRL1 0x94 (1600 a second, 14 bits, +-16 g), each read back; its firmware asks FIFO_SAMPLES (count in bits 5-0, overrun in bit 6) and reads eight measurements in one transfer of 48 bytes from 0x28 when at least eight are queued, sent with the newer sensor_bulk messages | Kalico `klippy/extras/lis2dw.py`, `src/sensor_lis2dw.c` |
+
+Not from any source (guesses, said so in the description's guesses): the carriage's resonances,
+50 Hz in X and 40 Hz in Y (no measurement of a real Creator 5 seen; the simulator's default for
+other printers is 52/43), and its damping (the simulator's 0.07 for every printer).
