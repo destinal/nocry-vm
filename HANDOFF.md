@@ -9827,3 +9827,47 @@ describe-all byte-identical to the installed CLI, the GUI built (private gbuild)
   mesh), then add a Kind in first_start.rs and the model id in tweaks.json.
 - K1 family on Wi-Fi: the network is not stored by the tweak (see above).
 - The U1's region is not set (cloud only).
+
+## The Creator 5 and Creator 5 Pro in the 3D view and the webcam (2026-12-04)
+
+The look study (sources, figures, how each was judged, photos beside renders):
+~/scribbler-work/src/creator5-look.md; photos, renders, scripts: ~/scribbler-work/src/creator5-look-work/
+(look/ with SOURCES.txt, final/, final/compare/). Our own description from public facts and
+photos (FlashForge's body size 441 x 411 x 460 via a spec aggregator, two reviews' photos); no
+CAD, STEP, STL, mesh or texture of anyone's used; no logos or brand words drawn.
+
+**gui/looks.json** "flashforge-creator5" and "flashforge-creator5-pro" (heads "c5-head",
+"c5-carriage"): the grey box frame (plinth, top band, posts), the right wall with the tool
+cassette, the ports 1-4 and four spools; the bed with its dark plate and the levelBoard's cup at
+X 15.8 Y 215.3 (T0's factory calibration figures); the gantry beam spanning front to back and
+moving in X, the carriage (aluminium block, its coupling to +X, the probe pin 13 mm to -X of the
+nozzle, as cfg.rs's probe_offset); four heads in holders at the right wall at
+[creator5_toolchanger] tN_dock_x/y, each with its blocker and two tubes looping from the top
+right, following its head when carried; the screen over the top band's right; purges (X 276,
+Y 257) onto the chamber floor right of the bed. The Creator 5 is open (front, left, back); the
+Pro adds the left and back walls, the glass door's frame with its white handle, the filter on
+the back wall and the lid's edges (tubes inside it). Every judged figure is in the Creator 5's
+`est`. Corner view looks down more steeply (camera.corner).
+
+**gui/scene3d.h** (every other look drawn as before - a U1 off: 0 pixels differ in three views,
+the window before and after): changer `y` may be a list (docks along Y; var PY), anchor
+`gantry_y` (a beam spanning Y that moves in X with the head), and a look's `est` is merged with
+that of the look it is `like` (the Pro adds LID, DOOR, TUBE_RISE). The status's docks give one
+Y (the first dock's): with a list in the look the look's Ys are used, the status's X.
+
+**SEEN** (no speed-ups; nothing heated): a Creator 5 Pro made by `create ... c5-emmc.img
+chips=pr1/ocfw adb=on` with this job's CLI, run on CPUs 18-19 with SCRIBBLER_QEMU = a copy of
+the docks job's qemu-system-arm (c5docks/build, 04:07: its uncommitted Creator 5 motion) and the
+installed mipsel; Klipper ready; at rest, after G28 (carriage 130/130, bed up) and after T2
+(head 2 on the carriage, dock 2 empty, record `head ... 2 2`, `tool ... 67 -`): the window's 3D
+view (private GUI build, private Xvfb) and webcam frames (`scribbler-gui --camera ID cam --bench 1
+mjpeg 1280x720`, software, SCRIBBLER_CAMERA_PLACE high front left) follow - final/*-view*.png,
+*-webcam.jpg, sequence-sheet.jpg. Printer deleted afterwards. view3d-test ran (built against a
+library with nvm_motion_head: host/target's is older).
+
+**Approximate / open:** the plate is models.json's 280 x 280 (the build is 256^3); colours,
+head/carriage shapes, lid height (255), the X rails and motors, the third Z screw, ports' places
+are judged from photos; no glass; the Pro's chamber heater, fans, LED strip and camera not
+drawn; where the Pro's own camera is is unknown (attachments.json has no Creator 5 place). The
+window's U1 hands (main.cpp makes them for any printer with docks) show on a Creator 5 too - not
+looked at. The installed launcher shows these looks from its next build.

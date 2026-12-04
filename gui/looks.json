@@ -39,7 +39,10 @@
   "with it; the other heads hang in their docks. Which head is carried: the printer's record (motion.log's `head` lines), else its",
   "status. col filament: the colour of that head's filament. A part {use: SET, shift: [x, y, z]}: the set's parts moved by that.",
   "plate {col, lines}: the bed's plate and the lines on it. camera {corner: [turned, looking down]}: the corner view, radians.",
-  "est {NAME: number, ...}: a look's own names for its sums - the figures estimated from photos, kept in one place to be corrected."
+  "est {NAME: number, ...}: a look's own names for its sums - the figures estimated from photos, kept in one place to be corrected.",
+  "A look's est is merged with that of the look it is like. Docks in a row along Y (the FlashForge Creator 5's, at the right wall):",
+  "changer y a list, a Y for each dock (PY in each and tube: that dock's Y; the status's one Y is then not used). on gantry_y: a",
+  "gantry whose beam spans Y and moves in X with the head (the Creator 5's) - y as on the frame, x and z from the nozzle."
  ],
  "faint": {"on": ["frame"]},
  "colours": {"frame": "#42474f", "base": "#21242a", "rail": "#8c919c", "head": "#333840", "black": "#1b1c1f", "dark": "#26282d", "alu": "#9aa0a8", "silver": "#b8bcc2", "white": "#d8dadd", "glass": "#2c3a46", "screen": "#0d1a26", "spool": "#2a2c31", "hub": "#18191c", "brass": "#d9ad4d", "plastic": "#e07d24", "cfs": "#d0d2d6", "blue": "#3f7fd8"},
@@ -155,6 +158,33 @@
    {"name": "fan", "kind": "disc", "c": [0, -21.5, 58], "r": 16, "t": 1.5, "axis": "y", "col": "#121315"},
    {"name": "duct", "c": [0, -6, 17], "s": [44, 30, 8], "col": "#2c2e33"},
    {"name": "probe", "kind": "disc", "c": [30, 2, 26], "r": 6, "t": 34, "axis": "z", "col": "#c9a44a"}
+  ],
+  "c5-head": [
+   {"name": "nozzle", "kind": "bar", "from": [0, 0, 5], "to": [0, 0, 0], "w": 1.4, "h": 1.4, "col": "brass"},
+   {"name": "nozzle base", "kind": "bar", "from": [0, 0, 6], "to": [0, 0, 4], "w": 5, "h": 5, "col": "brass"},
+   {"name": "hot end", "c": [0, 0, 11], "s": [13, 15, 10], "col": "#1b1c1e"},
+   {"name": "heat break", "c": [0, 0, "(16+HOT)/2"], "s": [10, 12, "HOT-16"], "col": "#2b2c2f"},
+   {"name": "body", "c": [0, 0, "HOT+HEAD_H/2"], "s": ["HEAD_D", "HEAD_W", "HEAD_H"], "col": "head"},
+   {"name": "top", "c": [1, 0, "HOT+HEAD_H-3"], "s": ["HEAD_D-2", "HEAD_W+0.6", 6], "col": "#6c6e72"},
+   {"name": "face plate", "c": ["-HEAD_D/2-0.4", 0, "HOT+HEAD_H*0.58"], "s": [0.8, 30, 30], "col": "#c9cbce"},
+   {"name": "face lobes", "c": ["-HEAD_D/2-0.5", 0, "HOT+HEAD_H*0.58-10"], "s": [0.8, 38, 9], "col": "#c9cbce"},
+   {"name": "boss", "kind": "disc", "c": ["-HEAD_D/2-2.4", 0, "HOT+HEAD_H*0.58"], "r": 8, "t": 4, "axis": "x", "col": "#dcdde0"},
+   {"name": "bore", "kind": "disc", "c": ["-HEAD_D/2-4.5", 0, "HOT+HEAD_H*0.58"], "r": 3.6, "t": 0.6, "axis": "x", "col": "#202124"},
+   {"name": "studs", "kind": "disc", "c": ["-HEAD_D/2-0.6", -8, "HOT+HEAD_H*0.25"], "r": 2.6, "t": 1, "axis": "x", "col": "#b8bcc2", "repeat": 2, "step": [0, 16, 0]},
+   {"name": "warning marks", "c": ["-HEAD_D/2-0.4", 0, "HOT+HEAD_H-10"], "s": [0.6, 20, 7], "col": "#d6c33c"},
+   {"name": "side vents", "c": [3, "HEAD_W/2+0.3", "HOT+HEAD_H*0.3"], "s": [12, 0.6, 14], "col": "#3a3b3e"},
+   {"name": "coupler", "kind": "disc", "c": [5, 0, "HOT+HEAD_H+6"], "r": 5, "t": 12, "axis": "z", "col": "#1d1e21"},
+   {"name": "filament ring", "kind": "disc", "c": [5, 0, "HOT+HEAD_H+12.5"], "r": 3.4, "t": 1.5, "axis": "z", "col": "filament"}
+  ],
+  "c5-carriage": [
+   {"name": "block", "c": ["-HEAD_D/2-CAR_D/2", 0, "HOT+HEAD_H*0.58"], "s": ["CAR_D", "CAR_W", "CAR_H"], "col": "#c3c5c8"},
+   {"name": "coupling", "kind": "disc", "c": ["-HEAD_D/2-0.6", 0, "HOT+HEAD_H*0.58"], "r": 11, "t": 1.2, "axis": "x", "col": "#d9dadc"},
+   {"name": "drive", "kind": "disc", "c": ["-HEAD_D/2-1.4", 0, "HOT+HEAD_H*0.58"], "r": 4, "t": 1, "axis": "x", "col": "#3a3b3e"},
+   {"name": "rail block", "c": ["-HEAD_D/2-CAR_D-5", 0, "HOT+HEAD_H*0.58+8"], "s": [10, "CAR_W-6", 22], "col": "#2c2d30"},
+   {"name": "lower housing", "c": ["-HEAD_D/2-CAR_D/2-2", 0, "HOT+HEAD_H*0.58-CAR_H/2-14"], "s": ["CAR_D+4", "CAR_W-6", 28], "col": "#7d7f83"},
+   {"name": "fork", "c": ["PIN_X", "PIN_Y", 13], "s": [16, 28, 7], "col": "#8a8c90"},
+   {"name": "fork stem", "c": ["(PIN_X-HEAD_D/2-CAR_D/2-2)/2", 0, 20], "s": [12, 14, 12], "col": "#8a8c90"},
+   {"name": "probe pin", "kind": "disc", "c": ["PIN_X", "PIN_Y", 8], "r": 1.8, "t": 16, "axis": "z", "col": "silver"}
   ]
  },
  "looks": {
@@ -622,6 +652,93 @@
    "waste": {"chutes": [[45.0, 300.5], [92.7, 300.5], [160.2, 300.5], [227.7, 300.5]],
              "pile": [["X0+45", "Y0+TRAY_Y", "BZ+TRAY_Z-TRAY_H/2+2"], ["X0+92.7", "Y0+TRAY_Y", "BZ+TRAY_Z-TRAY_H/2+2"], ["X0+160.2", "Y0+TRAY_Y", "BZ+TRAY_Z-TRAY_H/2+2"], ["X0+227.7", "Y0+TRAY_Y", "BZ+TRAY_Z-TRAY_H/2+2"]], "spread": 9,
              "note": "the discard places: fluidd.cfg MOVE_TO_DISCARD_FILAMENT_POSITION (park X + 10 / - 10, Y 300.5); one frosted tray under all four (photos), its size and place estimated"}
+  },
+  "flashforge-creator5": {
+   "frame": "box",
+   "outer": [441, 411, 460],
+   "base": "H-BZ-UP",
+   "offset": ["-BED_IN", 0],
+   "colours": {"frame": "#615f5c", "inside": "#6c6a67", "band": "#5a5855", "head": "#7b7d81", "beam": "#2a2b2e"},
+   "est": {"note": "judged from photos (~/scribbler-work/src/creator5-look.md says which and how): correct them here", "UP": 108, "BED_IN": 4.5, "PLINTH": 65, "BAND": 69, "RIM": 36, "POST": 46, "WALL": 8, "CAS": 41, "HEAD_W": 44, "HEAD_D": 34, "HEAD_H": 84, "HOT": 20, "CAR_W": 46, "CAR_D": 26, "CAR_H": 48, "PIN_X": -13.0, "PIN_Y": 0.2, "BEAM_X": -52, "BEAM_Z": 72, "RAIL_Z": 350, "SPOOL_Y0": 0.26, "SPOOL_Y1": 0.74, "SPOOL_HIGH": 118, "SPOOL_LOW": 112, "SPOOL_OUT": 46, "SCREEN_IN": 92, "TUBE_RISE": 330, "TUBE_FWD": 95, "PORT_Y": 48, "PORT_STEP": 40},
+   "head": "c5-carriage",
+   "plate": {"col": "#2e2c28", "lines": "#3b3934"},
+   "camera": {"corner": [-0.58, 0.52]},
+   "changer": {"kind": "heads",
+                "y": [56.472, 107.1, 156.92, 207.14],
+                "x": [298.219, 298.605, 298.2, 298.238],
+                "latch_x": [0, 0, 0, 0],
+                "note": "x, y: [creator5_toolchanger] tN_dock_x/y (the carriage's place in each holder, which is where the head's nozzle stays); latch_x 0: the carriage comes in along +X and lets go where it stands",
+                "head": "c5-head",
+                "colours": ["#8e5bd6", "#cfdc48", "#9fc0ee", "#eeeeec"],
+                "each": [
+                 {"name": "holder", "c": ["X0+PX+HEAD_D/2+5", "Y0+PY", "BZ+HOT+HEAD_H*0.6"], "s": [10, 34, 44], "col": "#8b8d91", "faint": false},
+                 {"name": "holder pins", "kind": "disc", "c": ["X0+PX+HEAD_D/2+1", "Y0+PY-12", "BZ+HOT+HEAD_H*0.85"], "r": 1.6, "t": 8, "axis": "x", "col": "silver", "faint": false, "repeat": 2, "step": [0, 24, 0]},
+                 {"name": "nozzle blocker", "c": ["X0+PX+3", "Y0+PY", "BZ-5"], "s": [20, 22, 6], "col": "#2a2b2e", "faint": false},
+                 {"name": "blocker arm", "c": ["X0+PX+HEAD_D/2+4", "Y0+PY", "BZ-5"], "s": [14, 10, 5], "col": "#8b8d91", "faint": false},
+                 {"name": "coupler", "kind": "disc", "c": ["X0+PX+12", "Y0+PY-TUBE_FWD", "TOP+6"], "r": 6, "t": 12, "axis": "z", "col": "#1b1c1f"},
+                 {"name": "port", "c": ["W+0.6", "PORT_Y+N*PORT_STEP", "TOP-38"], "s": [1.2, 10, 17], "col": "#ececea"},
+                 {"name": "port light", "c": ["W+1", "PORT_Y+N*PORT_STEP", "TOP-34"], "s": [0.6, 5, 7], "col": "#ffffff"},
+                 {"name": "fitting", "kind": "disc", "c": ["X0+PX+22", "Y0+PY-TUBE_FWD+8", "TOP+4"], "r": 3.5, "t": 8, "axis": "z", "col": "#b8bcc2"}
+                ],
+                "tube": [
+                 {"from": ["X0+PX+12", "Y0+PY-TUBE_FWD", "TOP"], "to": [5, 0, "HOT+HEAD_H+12"], "rise": "TUBE_RISE", "w": 5.5, "col": "#1b1c1f"},
+                 {"from": ["X0+PX+22", "Y0+PY-TUBE_FWD+8", "TOP"], "to": [5, 6, "HOT+HEAD_H"], "rise": "TUBE_RISE-14", "w": 3, "col": "#dcdcd8"}
+                ]},
+   "parts": [
+    {"name": "plinth", "c": ["W/2", "D/2", "FLOOR+PLINTH/2"], "s": ["W", "D", "PLINTH"], "col": "frame"},
+    {"name": "plinth foot", "c": ["W/2", "D/2", "FLOOR+2"], "s": ["W-12", "D-12", 4], "col": "black"},
+    {"name": "floor", "c": ["W/2", "D/2", "FLOOR+PLINTH+1"], "s": ["W-2*WALL", "D-2*WALL", 2], "col": "inside"},
+    {"name": "posts", "c": ["POST/2", "POST/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["POST", "POST", "TOP-BAND-FLOOR-PLINTH"], "col": "frame", "repeat": 2, "step": [0, "D-POST", 0]},
+    {"name": "right posts", "c": ["W-POST/2", "POST/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["POST", "POST", "TOP-BAND-FLOOR-PLINTH"], "col": "frame", "repeat": 2, "step": [0, "D-POST", 0]},
+    {"name": "right wall", "c": ["W-WALL/2", "D/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["WALL", "D-2*POST", "TOP-BAND-FLOOR-PLINTH"], "col": "frame"},
+    {"name": "right liner", "c": ["W-CAS/2", "D/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["CAS-WALL", "D-2*POST", "TOP-BAND-FLOOR-PLINTH"], "col": "inside"},
+    {"name": "band front", "c": ["W/2", "RIM/2", "TOP-BAND/2"], "s": ["W", "RIM", "BAND"], "col": "band"},
+    {"name": "band back", "c": ["W/2", "D-RIM/2", "TOP-BAND/2"], "s": ["W", "RIM", "BAND"], "col": "band"},
+    {"name": "band left", "c": ["RIM/2", "D/2", "TOP-BAND/2"], "s": ["RIM", "D-2*RIM", "BAND"], "col": "band"},
+    {"name": "band right", "c": ["W-CAS/2", "D/2", "TOP-BAND/2"], "s": ["CAS", "D-2*RIM", "BAND"], "col": "band"},
+    {"name": "dock cover", "c": ["(X0+290+W-CAS)/2", "D/2", "TOP-4"], "s": ["W-CAS-X0-290", "D-2*RIM", 8], "col": "band"},
+    {"name": "side vents", "c": ["W+0.5", "PORT_Y+1.5*PORT_STEP", "TOP-38"], "s": [1, "3*PORT_STEP+20", 12], "col": "#2a2b2e"},
+    {"name": "x rails", "c": ["(WALL+X0+290)/2", "RIM+8", "RAIL_Z"], "s": ["X0+290-WALL", 14, 16], "col": "rail", "repeat": 2, "step": [0, "D-2*RIM-16", 0]},
+    {"name": "motors", "c": [34, "RIM+28", "RAIL_Z+6"], "s": [42, 42, 40], "col": "black", "repeat": 2, "step": [0, "D-2*RIM-56", 0]},
+    {"name": "z screws", "c": [26, "Y0+20", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": [8, 8, "TOP-BAND-FLOOR-PLINTH"], "col": "rail", "repeat": 2, "step": [0, "BY-40", 0]},
+    {"name": "z rods", "c": [26, "Y0+48", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": [10, 10, "TOP-BAND-FLOOR-PLINTH"], "col": "silver", "repeat": 2, "step": [0, "BY-96", 0]},
+    {"name": "z screw right", "c": ["X0+BX+30", "D-28", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": [8, 8, "TOP-BAND-FLOOR-PLINTH"], "col": "rail"},
+    {"name": "bed arms", "on": "bed", "c": [-34, "BY/2", -18], "s": [42, "BY+40", 12], "col": "#2c2d30"},
+    {"name": "bed arm right", "on": "bed", "c": ["BX+15", "BY-10", -18], "s": [40, 50, 12], "col": "#2c2d30"},
+    {"name": "bed", "on": "bed", "c": ["BX/2", "BY/2", -9], "s": ["BX+8", "BY+8", 12], "col": "#2c2d30"},
+    {"name": "bed lip", "on": "bed", "c": ["BX/2", -8, -7], "s": ["BX+8", 10, 14], "col": "#a5a6a8"},
+    {"name": "probe cup", "on": "bed", "kind": "disc", "c": [15.8, 215.28, 0.1], "r": 7, "t": 0.3, "axis": "z", "col": "#b8bcc2"},
+    {"name": "probe cup hole", "on": "bed", "kind": "disc", "c": [15.8, 215.28, 0.3], "r": 3.5, "t": 0.2, "axis": "z", "col": "#55585d"},
+    {"name": "beam", "on": "gantry_y", "c": ["BEAM_X", "D/2", "BEAM_Z"], "s": [16, "D-2*RIM-12", 26], "col": "beam"},
+    {"name": "beam rail", "on": "gantry_y", "c": ["BEAM_X+9.5", "D/2", "BEAM_Z+4"], "s": [3, "D-2*RIM-40", 12], "col": "silver"},
+    {"name": "beam ends", "on": "gantry_y", "c": ["BEAM_X", "RIM+10", "BEAM_Z"], "s": [36, 22, 36], "col": "black", "repeat": 2, "step": [0, "D-2*RIM-20", 0]},
+    {"name": "screen bezel", "c": ["W-SCREEN_IN", -6, "TOP-10"], "s": [124, 10, 76], "tilt": 14, "col": "#a7a8aa"},
+    {"name": "screen", "c": ["W-SCREEN_IN", -11.4, "TOP-9"], "s": [104, 1, 60], "tilt": 14, "col": "screen"},
+    {"kind": "spool", "c": ["W+SPOOL_OUT", "D*SPOOL_Y0", "TOP-SPOOL_HIGH"], "r": 100, "t": 66, "axis": "x", "col": "#8e5bd6"},
+    {"kind": "spool", "c": ["W+SPOOL_OUT", "D*SPOOL_Y1", "TOP-SPOOL_HIGH"], "r": 100, "t": 66, "axis": "x", "col": "#cfdc48"},
+    {"kind": "spool", "c": ["W+SPOOL_OUT", "D*SPOOL_Y0", "FLOOR+SPOOL_LOW"], "r": 100, "t": 66, "axis": "x", "col": "#9fc0ee"},
+    {"kind": "spool", "c": ["W+SPOOL_OUT", "D*SPOOL_Y1", "FLOOR+SPOOL_LOW"], "r": 100, "t": 66, "axis": "x", "col": "#eeeeec"},
+    {"name": "spool arms", "kind": "disc", "c": ["W+6", "D*SPOOL_Y0", "TOP-SPOOL_HIGH"], "r": 14, "t": 12, "axis": "x", "col": "band", "repeat": 2, "step": [0, "D*(SPOOL_Y1-SPOOL_Y0)", 0]},
+    {"name": "spool arms low", "kind": "disc", "c": ["W+6", "D*SPOOL_Y0", "FLOOR+SPOOL_LOW"], "r": 14, "t": 12, "axis": "x", "col": "band", "repeat": 2, "step": [0, "D*(SPOOL_Y1-SPOOL_Y0)", 0]}
+   ],
+   "waste": {"chutes": [[276, 257]], "pile": ["X0+300", "Y0+257", "FLOOR+PLINTH+2"], "spread": 14, "note": "the purge place: [creator5_toolchanger] purge_x/purge_y (the rear-right 'bucket'); purges fall into the chamber beside the bed (a review: no outside chute) - where the pile lies is estimated"}
+  },
+  "flashforge-creator5-pro": {
+   "like": "flashforge-creator5",
+   "colours": {"frame": "#4e4f52", "inside": "#5a5b5e", "band": "#5d5e61", "head": "#7b7d81", "beam": "#2a2b2e"},
+   "est": {"LID": 255, "DOOR": 8, "TUBE_RISE": 300},
+   "more": [
+    {"name": "back wall", "c": ["W/2", "D-WALL/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["W-2*POST", "WALL", "TOP-BAND-FLOOR-PLINTH"], "col": "frame"},
+    {"name": "back liner", "c": ["W/2", "D-WALL-1", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["W-2*POST", 2, "TOP-BAND-FLOOR-PLINTH"], "col": "inside"},
+    {"name": "left wall", "c": ["WALL/2", "D/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["WALL", "D-2*POST", "TOP-BAND-FLOOR-PLINTH"], "col": "frame"},
+    {"name": "left liner", "c": ["WALL+1", "D/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": [2, "D-2*POST", "TOP-BAND-FLOOR-PLINTH"], "col": "inside"},
+    {"name": "door frame", "kind": "edges", "from": ["POST-4", -3, "FLOOR+PLINTH"], "to": ["W-POST+4", 1, "TOP-BAND"], "p": "DOOR", "col": "#1c1d1f"},
+    {"name": "door handle", "c": ["W-POST-26", -7, "(FLOOR+PLINTH+TOP-BAND)/2+10"], "s": [10, 8, 70], "col": "#e8e8e6"},
+    {"name": "filter", "c": ["W*0.4", "D-WALL-14", "FLOOR+PLINTH+150"], "s": [120, 22, 150], "col": "#3a3b3e"},
+    {"name": "filter fan", "kind": "disc", "c": ["W*0.4", "D-WALL-25.5", "FLOOR+PLINTH+165"], "r": 34, "t": 1, "axis": "y", "col": "#18191b"},
+    {"name": "lid", "kind": "edges", "from": [2, 2, "TOP"], "to": ["W-2", "D-2", "TOP+LID"], "p": 5, "col": "#1f2022", "bottom": false}
+   ],
+   "camera": {"corner": [-0.56, 0.66]}
   }
  }
 }

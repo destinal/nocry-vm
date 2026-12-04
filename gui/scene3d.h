@@ -564,8 +564,9 @@ protected:
     // ---- what the machine looks like: gui/looks.json (its head says how a look is written) ----
     // What a part is fixed to: the frame, the bed, the gantry (the bridge that carries the head
     // in Y on a box, the X beam that rides up and down on a bed slinger), the head, or a
-    // selector disc on the head that turns.
-    enum Anchor : quint8 { OnFrame, OnBed, OnGantry, OnHead, OnSelector };
+    // selector disc on the head that turns; or a gantry whose beam spans Y and moves in X with the
+    // head (gantry_y, the FlashForge Creator 5's: y as on the frame, x and z from the nozzle).
+    enum Anchor : quint8 { OnFrame, OnBed, OnGantry, OnHead, OnSelector, OnGantryY };
     // one box of a look, as Boxes::add takes it (from a to b, so wide, so high), its ends in
     // their anchors' coordinates
     struct Bar {
@@ -609,12 +610,14 @@ protected:
         // carriage holds the head (latched: where a docked head's nozzle is), each head's parts
         // from its nozzle, its usual filament colour, and the tubes that follow each head: from
         // a point of the frame (the world's) up `rise` and down to a point of the head (from
-        // its nozzle), one of each for each head.
+        // its nozzle), one of each for each head.  Docks in a row along Y (the FlashForge Creator
+        // 5's, at the right wall): ys, a Y for each.
         struct Tube { QVector<QVector3D> from, to; float rise, w; float rgb[3]; bool tint; };
         struct Tools {
             bool on = false;
             QVector<double> x;
             double y = 0;
+            QVector<double> ys;
             QVector<float> latch;
             std::vector<std::vector<Bar>> parts;
             QVector<QColor> rgb;
@@ -658,11 +661,17 @@ protected:
         const QJsonObject mine = me["colours"].toObject();
         for (auto i = mine.begin(); i != mine.end(); ++i)
             colours[i.key()] = i.value();
+        QJsonObject est = out["est"].toObject();        // (a look's own names are merged too)
+        const QJsonObject myEst = me["est"].toObject();
+        for (auto i = myEst.begin(); i != myEst.end(); ++i)
+            est[i.key()] = i.value();
         for (auto i = me.begin(); i != me.end(); ++i)
-            if (!QStringList{"like", "parts", "more", "drop", "colours"}.contains(i.key()))
+            if (!QStringList{"like", "parts", "more", "drop", "colours", "est"}.contains(i.key()))
                 out[i.key()] = i.value();
         out["parts"] = parts;
         out["colours"] = colours;
+        if (!est.isEmpty())
+            out["est"] = est;
         return out;
     }
     // A number of a look: a number, or a little sum of numbers and names ("W-20", "BZ+62",
@@ -759,7 +768,8 @@ protected:
     // One part of a look, as boxes: see looks.json's head for the kinds.
     void addPart(const QJsonObject &p, Anchor dflt, const QHash<QString, QColor> &pal, std::vector<Bar> &out) const
     {
-        static const QHash<QString, Anchor> anchors = {{"frame", OnFrame}, {"bed", OnBed}, {"gantry", OnGantry}, {"head", OnHead}, {"selector", OnSelector}};
+        static const QHash<QString, Anchor> anchors = {{"frame", OnFrame}, {"bed", OnBed}, {"gantry", OnGantry}, {"head", OnHead}, {"selector", OnSelector},
+                                                       {"gantry_y", OnGantryY}};
         const Anchor on = anchors.value(p["on"].toString(), dflt);
         const Anchor toOn = anchors.value(p["to_on"].toString(), on);
         const QString name = p["col"].toString("frame");
@@ -884,7 +894,8 @@ protected:
         const QJsonObject all = lookFile();
         // which parts are cosmetic (see-through on request): those fixed to what the file's
         // "faint" names, unless a part says "faint" itself
-        static const QHash<QString, quint8> anchorNames = {{"frame", OnFrame}, {"bed", OnBed}, {"gantry", OnGantry}, {"head", OnHead}, {"selector", OnSelector}};
+        static const QHash<QString, quint8> anchorNames = {{"frame", OnFrame}, {"bed", OnBed}, {"gantry", OnGantry}, {"head", OnHead}, {"selector", OnSelector},
+                                                           {"gantry_y", OnGantryY}};
         faintOn.clear();
         for (const auto &v : all["faint"].toObject()["on"].toArray())
             if (anchorNames.contains(v.toString()))
@@ -926,6 +937,8 @@ protected:
         look.tools.on = ch["kind"].toString() == "heads";       // whole tool heads in docks; else a rack of hot ends
         if (look.tools.on) {
             look.tools.y = num(ch["y"]);
+            for (const auto &y : ch["y"].toArray())             // docks along Y: a Y for each
+                look.tools.ys.append(num(y));
             const QJsonArray latch = ch["latch_x"].toArray();
             for (const auto &x : ch["x"].toArray()) {
                 look.tools.latch.append(num(latch.at(look.tools.x.size())));
@@ -1014,6 +1027,7 @@ protected:
             T.parts.resize(size_t(T.x.size()));
             for (int i = 0; i < T.x.size(); i++) {
                 vars["PX"] = float(T.x[i]);
+                vars["PY"] = float(i < T.ys.size() ? T.ys[i] : T.y);
                 vars["DX"] = float(T.x[i]) + T.latch[i];
                 vars["SIDE"] = T.latch[i] < 0 ? -1.f : 1.f;
                 vars["N"] = float(i);
@@ -1027,7 +1041,7 @@ protected:
                     T.tubes[k].to.append(vec(tubes.at(int(k)).toObject()["to"]));
                 }
             }
-            for (const char *v : {"PX", "DX", "SIDE", "N"})
+            for (const char *v : {"PX", "PY", "DX", "SIDE", "N"})
                 vars.remove(v);
         }
         // the frame into the world once; the rest kept for each picture
@@ -1140,6 +1154,7 @@ protected:
             switch (on) {
             case OnBed: return p + QVector3D(0, by, bz);
             case OnGantry: return {look.origin.x() + p.x(), ny + p.y(), nz + p.z()};
+            case OnGantryY: return {nx + p.x(), look.origin.y() + p.y(), nz + p.z()};
             case OnHead: return p + QVector3D(nx, ny, nz);
             case OnSelector: return QVector3D(nx, ny, nz) + look.selector + QVector3D(ca * p.x() - sa * p.y(), sa * p.x() + ca * p.y(), p.z());
             default: return p + look.origin;
@@ -1189,7 +1204,9 @@ protected:
                 const bool on = i == carried;
                 if ((i < dockAt.size() && dockAt[i] == 2 && !on) || (!on && !showMachine))
                     continue;
-                const QVector3D at = on ? nozzleAt : QVector3D(float(told ? dockX[i] : T.x[i]) + T.latch[i], float(told ? dockY : T.y), nz);
+                // (docks along Y: the look's Y for each - the status gives one Y, the first dock's)
+                const float dy = float(i < T.ys.size() ? T.ys[i] : told ? dockY : T.y);
+                const QVector3D at = on ? nozzleAt : QVector3D(float(told ? dockX[i] : T.x[i]) + T.latch[i], dy, nz);
                 float own[3];
                 toolColour(i, own);
                 for (const Bar &b : T.parts[size_t(i)])
