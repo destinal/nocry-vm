@@ -7524,9 +7524,9 @@ static const BoardDesc *desc_load(const char *path)
             thermistor_coefficients(at, ohms, h->table);
             if (h->table[2] < 1e-11) {
                 /*
-                 * Three points on a beta curve (Generic 3950, NTC 100K MGB18 ...): the cubic term
-                 * comes out as rounding noise, and thermistor_ohms()'s cube roots lose their digits
-                 * on it (0.45 C at 37 C was seen) - the beta curve through the first and the last.
+                 * Three points on a beta curve (NTC 100K MGB18, "NTC 100K beta 3950" ...): the cubic
+                 * term comes out as rounding noise of either sign - the beta curve through the first
+                 * and the last, as Klipper reads such a thermistor.
                  */
                 h->table[2] = 0;
                 h->table[1] = (1 / (at[0] + 273.15) - 1 / (at[2] + 273.15)) / (log(ohms[0]) - log(ohms[2]));
@@ -8391,7 +8391,6 @@ static char *boards_get_status(Object *obj, Error **errp)
         /* fast heating: as the printer was started with (the heaters' own state is in each one's emulator) */
         g_string_append_printf(o, ", \"heat\": {\"fast\": %g, \"scale\": %g}", d->heat_boost, d->heat_scale);
     }
-    if (kit_lever(d) || d->kit.nregion) {
     if (d->ngeneric) {
         /* further heaters and the chamber's air, as their emulators last worked them out (only where there are such heaters) */
         g_string_append(o, ", \"heaters\": [");
@@ -8401,6 +8400,7 @@ static char *boards_get_status(Object *obj, Error **errp)
         }
         g_string_append_printf(o, "], \"chamber\": %.2f", w->chamber_temp);
     }
+    if (kit_lever(d) || d->kit.nregion) {
         /* the K1 CFS kit's head: counted by the chip that steps X (the status is asked of the first) */
         g_string_append_printf(o, ", \"kit\": {\"lever\": {\"touched\": %s, \"home\": %s, \"strikes\": %d, \"cuts\": %d, \"past_end\": %d}, \"regions\": [",
                                s->kit_touched ? "true" : "false", s->kit_home ? "true" : "false", s->kit_strikes, s->kit_cuts, s->kit_broken);

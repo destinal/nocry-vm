@@ -1325,13 +1325,15 @@ fn unwired_sensors(p: &Printer, d: &mut serde_json::Map<String, Value>) {
     }
 }
 
-/// Klipper's own thermistors (klippy/extras/thermistor.py): three (degrees, ohms) points, or one
-/// point and a beta (the third figure; the rest 0).
+/// Klipper's own thermistors (klippy/extras/temperature_sensors.cfg, as Creality's printers have
+/// it): three (degrees, ohms) points, or one point and a beta (the third figure; the rest 0).
+/// ("Generic 3950" is three points, not the beta 3950 its name suggests: that is "NTC 100K beta 3950".)
 const KLIPPER_THERMISTORS: &[(&str, [f64; 6])] = &[
     ("EPCOS 100K B57560G104F", [25.0, 100000.0, 150.0, 1641.9, 250.0, 226.15]),
     ("ATC Semitec 104GT-2", [20.0, 126800.0, 150.0, 1360.0, 300.0, 80.65]),
     ("ATC Semitec 104NT-4-R025H42G", [25.0, 100000.0, 160.0, 1074.0, 300.0, 82.78]),
-    ("Generic 3950", [25.0, 100000.0, 3950.0, 0.0, 0.0, 0.0]),
+    ("Generic 3950", [25.0, 100000.0, 150.0, 1770.0, 250.0, 230.0]),
+    ("NTC 100K beta 3950", [25.0, 100000.0, 3950.0, 0.0, 0.0, 0.0]),
     ("Honeywell 100K 135-104LAG-J01", [25.0, 100000.0, 3974.0, 0.0, 0.0, 0.0]),
     ("NTC 100K MGB18-104F39050L32", [25.0, 100000.0, 4100.0, 0.0, 0.0, 0.0]),
     ("SliceEngineering 450", [25.0, 500000.0, 200.0, 3734.0, 400.0, 240.0]),
@@ -1736,6 +1738,8 @@ cut_pos_max:-10
         // (the [heater_generic]'s sensor is wired: "heaters" has it)
         assert_eq!(d["unwired_sensors"], json!([{"mcu": 1, "channel": 1, "section": "temperature_fan board_fan", "pin": "PA1"}]));
         assert_eq!(d["heaters"][0]["adc_channel"], json!(15));
+        // Klipper's "Generic 3950" is three points (temperature_sensors.cfg), not a beta 3950
+        assert_eq!(d["heaters"][0]["sensor"]["points"][1], json!([150.0, 1770.0]));
         assert_eq!(d["thermistors"][0], json!({"mcu": 0, "channel": 13, "name": "room"}));
         // nothing unwired: no key, the description as before
         let dir = std::env::temp_dir().join(format!("scribbler-wiredcfg-{}", std::process::id()));
