@@ -130,11 +130,16 @@ pub fn status(m: &Machine) -> Value {
     let running = m.running();
     let ends = Endpoints::load(&m.run_dir());
     let mut list = Vec::new();
-    for c in desc["mcus"].as_array().into_iter().flatten() {
+    for (index, c) in desc["mcus"].as_array().into_iter().flatten().enumerate() {
         let Some(name) = c["name"].as_str() else { continue };
         let mut e = json!({"name": name, "kind": kind(settings, name), "firmware": c["firmware"], "family": c["family"]});
         if let Err(why) = can_simulate(c) {
             e["emulated_only"] = json!(why);
+        }
+        // thermistors of printer.cfg on this chip's inputs that nothing simulated is on (cfg.rs): they read as unplugged
+        let unwired = unwired_sensors(&desc, index);
+        if !unwired.is_empty() {
+            e["unwired_sensors"] = json!(unwired);
         }
         if running {
             let said = ends.find(&format!("{name}-qmp"))
@@ -251,6 +256,16 @@ pub fn keep_machine_file(m: &Machine) {
     }
 }
 
+/// What the chip's emulator says of each thermistor on chip number `index` that the description
+/// lists as unwired (printer_boards.c's line, the same words).
+pub fn unwired_sensors(desc: &Value, index: usize) -> Vec<String> {
+    desc["unwired_sensors"].as_array().into_iter().flatten()
+        .filter(|u| u["mcu"].as_u64() == Some(index as u64))
+        .map(|u| format!("{} ({}'s sensor): nothing simulated on this pin - it reads as unplugged",
+                         u["pin"].as_str().unwrap_or("?"), u["section"].as_str().unwrap_or("?")))
+        .collect()
+}
+
 fn word(said: &str, key: &str) -> Option<String> {
     said.split_whitespace().find_map(|w| w.strip_prefix(&format!("{key}=")).map(str::to_string))
 }
@@ -341,6 +356,14 @@ mod tests {
         print!("{}", String::from_utf8_lossy(&out.stdout));
         eprint!("{}", String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success(), "a simulated chip did not answer as the recorded one did");
+    }
+
+    #[test]
+    fn unwired_sensors_are_said_per_chip() {
+        let d = json!({"mcus": [{"name": "mcu"}, {"name": "nozzle"}],
+                       "unwired_sensors": [{"mcu": 0, "channel": 15, "section": "heater_generic chamber_heater", "pin": "PC5"}]});
+        assert_eq!(unwired_sensors(&d, 0), vec!["PC5 (heater_generic chamber_heater's sensor): nothing simulated on this pin - it reads as unplugged"]);
+        assert!(unwired_sensors(&d, 1).is_empty() && unwired_sensors(&json!({}), 0).is_empty());
     }
 
     #[test]
