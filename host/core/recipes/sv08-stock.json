@@ -1,0 +1,24 @@
+{
+  "id": "sv08-stock",
+  "title": "Stock Sovol SV08: its first start",
+  "about": "A new SV08 from Sovol's disk image and chip firmware, switched on for the first time: its system grows its file system into the eMMC, Sovol's start script finds both controller chips on USB and writes their serial numbers into printer.cfg, the Wi-Fi network 'scribbler' is joined from the wifi.cfg stick (Sovol's documented way), Klipper and Moonraker come up. The SV08 has no first-start pages and no self-check (its knob LCD shows Klipper's status screen at once); nothing else is changed. Homed once, as a person tries a new printer. The knob LCD (screen=knob, the standard printer).",
+  "models": ["sovol-sv08"],
+  "firmware": ["H616_*sovol*"],
+  "from": {"new": {"adb": true, "shell": true}},
+  "settings": {"network": "wifi", "screen": "knob"},
+  "steps": [
+    {"start": true, "say": "switch it on (the first start: the file system grows, the chips are found; about 1.5 min to Klipper ready)"},
+    {"wait": "ready", "timeout": "15m", "say": "Klipper ready (through Moonraker on Wi-Fi)"},
+    {"adb": "iw dev wlan0 link", "expect": "SSID: (scribbler)\\s", "capture": "ssid", "say": "Wi-Fi joined from the wifi.cfg stick"},
+    {"adb": "grep -c '^serial: /dev/serial/by-id/usb-Klipper_stm32f103' /home/sovol/printer_data/config/printer.cfg", "expect": "^\\s*(2)\\s*$", "capture": "chips", "say": "Sovol's start script has put both chips into printer.cfg"},
+    {"adb": "df -h / | tail -1", "expect": "^\\S+\\s+(\\S+)", "capture": "rootfs", "say": "the system's file system has grown into the eMMC"},
+    {"adb": "cat /etc/board-release", "expect": "VERSION=(\\S+)", "capture": "firmware", "say": "the image's version"},
+    {"gcode": "G28", "timeout": "10m", "say": "home (X and Y sensorless, Z on the probe)"},
+    {"wait": "idle", "timeout": "5m", "say": "Klipper idle"},
+    {"stop": true}
+  ],
+  "result": {
+    "snapshot": "sv08-stock",
+    "note": "Stock Sovol SV08 (image ${firmware}) after its first start: system grown to ${rootfs}, ${chips} controller chips found and written into printer.cfg by Sovol's start script, Wi-Fi '${ssid}' joined from the wifi.cfg stick, Klipper ready, homed once. No first-start pages or self-check on the SV08; printer.cfg as Sovol ships it (no saved mesh, z_offset as shipped). Knob LCD (screen=knob), Mainsail and Moonraker on Wi-Fi. adb (nocry-adbd, on its spare UART ttyS3 and the network). Took ${took} by the recipe."
+  }
+}
