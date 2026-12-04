@@ -28,7 +28,9 @@ arrives late. A command it has no model of stops it with an error that names the
 
 /// The models on which simulated chips have been seen to work through a print: the Hardware
 /// dial's "Simulated" turns them on there. Elsewhere `chips=simulated` can be set by hand.
-const PROVEN: &[&str] = &["k1c"];
+/// (The Nebula Pad's two: 2026-12-04, from firmware 1.1.0.12 - the KE's one chip, the CR-10 SE's
+/// mainboard and tool head with its analogue probe.)
+const PROVEN: &[&str] = &["k1c", "ender3-v3-ke", "cr10-se"];
 
 pub fn proven(model: &Value) -> bool {
     model["id"].as_str().is_some_and(|id| PROVEN.contains(&id))
@@ -345,6 +347,6 @@ mod tests {
     fn the_note_names_each_chip() {
         let n = note(&k1(), &json!({"chip.nozzle": "simulated"}));
         assert!(n.contains("mcu emulated, nozzle simulated, bed emulated") && n.contains("chip.NAME=simulated|emulated"));
-        assert!(proven(&json!({"id": "k1c"})) && !proven(&json!({"id": "hi"})));
+        assert!(proven(&json!({"id": "k1c"})) && proven(&json!({"id": "cr10-se"})) && !proven(&json!({"id": "hi"})));
     }
 }
