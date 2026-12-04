@@ -338,7 +338,12 @@ static void creator5_class_init(ObjectClass *oc, const void *data)
     xc->soc = &x2600_layout;
     xc->boot = x2600_boot;
     xc->console_uart = 0;
-    xc->rotate = 270;                           /* the 480 x 800 panel on its side */
+    /*
+     * The 480 x 800 panel on its side, the other way round from the K1's: what is drawn for it
+     * stands a quarter turn counter-clockwise in the frame buffer (OpenCreator's boot logo,
+     * gen-bootlogo.py; GrumpyScreen's display_rotate: 1), so the window turns it clockwise.
+     */
+    xc->rotate = 90;
 }
 
 static const TypeInfo x2600_types[] = {
