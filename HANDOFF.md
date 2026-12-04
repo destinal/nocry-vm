@@ -9598,3 +9598,74 @@ describe-all byte-identical for the 24 models it covers.
   while the extruder moves; a moving driver's stst 0 / IRUN is not modelled.
 - After `scribbler stop` the launch.log said "the emulator of chip eboard ended (exit status: 0)
   while the printer ran" - the known stop-ordering message (U1 section above), seen at my stop only.
+
+## The Creator 5's eddy pins: the carriage's probe pin and the levelBoard's cup (2026-12-04)
+
+**What the firmware measures** (Kalico's c5_eboard.c, c5_levelboard.c, c5_endstop.c; facts only,
+docs/creator5-provenance.md "Later: the eddy pins"): each board counts its coil's oscillator on a
+timer's external-clock pin (eBoard TIM1 ETR PA12, ARR 499; levelBoard TIM8 ETR PA0, ARR 500) and
+has the update's DMA copy the other, free-running timer's count (144 / 128 MHz): the chip's
+clock over 500 (501) swings. It is a change detector, not a distance: a baseline taken while the
+count has stood still (11 samples within MAD 2, for 2 s), then the eBoard's virtual PG0 ([probe],
+`^!eboard:PG0`) goes "triggered" at a drop of 20 counts (EMA, 4 samples), the levelBoard's
+virtual PD0 ([e_stop X/Y/Z]) at a change of 25 either way; a change over 150 counts for 15 samples
+triggers at once; a change of 20..150 held for 200 samples (eBoard) is taken as the new baseline,
+and the eBoard recalibrates every ~2 s while still - so a static push shows as triggered only
+for a moment. No counts: the eBoard reads triggered (the state before this work), the levelBoard
+open. [ff_eddy] value/diff are set only by GET_BASIC_PARAM_* (baseline, |count - baseline|; it
+also restarts the calibration); 0 before that is normal.
+
+**The model** (printer_boards.c `eddy_tip()` pure helper with stand-alone checks, `eddy_count_hz()`
+from board_count_hz; cfg.rs `creator5_eddy()`):
+- the probe pin on the bare carriage: 2.0 MHz free, +60 kHz per mm pushed up by the plate, the
+  bed, or the cup's bottom (20 counts = 0.019 mm). World Z = the pin's tip over the plate ("probe"
+  z 0, as z_offset 0). Description: "probe": {..., "z": 0, "coil": {pin 0:PA12, hz, hz_per_mm}}.
+- the levelBoard: a cup in the bed under the plate (the calibration touches its bottom, then its
+  wall from the middle outwards): 2.2 MHz, +60 kHz per mm pressed on its bottom or wall by the
+  pin or the carried head's nozzle (World head_off / tool_on, the docks agent's). Covered while
+  the plate is on (control plate=off, docks.plate 1.0). "fixture": {pin 3:PA0, hz, hz_per_mm, x,
+  y, radius 4, depth 1}.
+- Places from the factory calibration in [creator5_toolchanger]: the cup at t0_measure_x/y (T0's
+  nozzle = the carriage's place), the pin at (t0_measure - station) = (-13.015, +0.183) - not
+  [probe]'s (-13, -4), which would put the bare reference 4.2 mm off station_y, beyond
+  max_offset_correction (3). Klipper still believes [probe]'s offset: its mesh points are 4.2 mm
+  off in Y on the real bed - nothing visible on a flat or tilted bed.
+- Guesses (said in the description): both frequencies, 60 kHz/mm, the cup's radius/depth/wall.
+
+**SEEN** (printer c5eddy, made by `create ... c5-emmc.img chips=ocfw adb=on`; my own emulator and
+CLI builds from the shared tree with the docks agent's motion; no speed-ups - nothing heated; one
+--view window):
+- At rest: QUERY_PROBE open; GET_BASIC_PARAM_EBOARD value=36000 diff=0, _LEVELBOARD 29149 diff=0
+  (exact: no jitter in the counts); QUERY_ESTOP AXES=Z open. A static push (control bed_bow=20.5 at
+  Z 20): TRIGGERED, diff=416 as computed, open again after the firmware's 2 s recalibration.
+- G28: Z homes on the pin (World Z 9.98 at Klipper's 10.0). PROBE_ACCURACY SAMPLES=5: range
+  0.0021, stddev 0.0008.
+- BED_MESH_CALIBRATE (OpenCreator's macro, 10x10, 2 samples): flat bed 7 min, range
+  -0.0125..-0.0047; tilted and bowed (control bed_tilt_x=0.3 bed_tilt_y=-0.2 bed_bow=0.1): range
+  -0.516..+0.492, minus the simulated surface at the pin's real place: spread 0.0019 mm.
+  The dynamic slow-down ran 2.9x..18x while probing on this loaded computer.
+- levelBoard (control plate=off): ESTOP AXES=Z on the cup's bottom -2.0125 (three alike);
+  C5_LEVELBOARD_REFERENCE_CALIBRATE BUILDPLATE_REMOVED=1: "Levelboard reference X=28.8264
+  Y=215.1062 Z=-2.0125" (configured station 28.815 / 215.097). T0 on the carriage, by hand with
+  ESTOP: the cup's bottom at Z 0.5257 (2.538 over the bare reference = the docks' nozzle offset),
+  its wall at X 19.841 / 11.773, Y 219.297 / 211.282 -> middle 15.807 / 215.289 (factory
+  t0_measure 15.800 / 215.280).
+
+**Left / mind**
+- C5_TOOL_OFFSET_CALIBRATE / C5_CALIBRATE_OFFSETS stop at "Missing factory test config
+  /usr/data/firmwareRes/config/test.json": the public-parts image has no FlashForge test.json
+  (cylinder_x/y for the plate check). An image matter; with it, the plate check would compare the
+  pin on the bed at X43/Y226 (-1.0 with the plate off) and on the cup's bottom (-2.0): 1.0 >= 0.8.
+- chip-check basics on the four chips run together in one world (the printer's description): the
+  eBoard and levelBoard now and then shut down "Rescheduled timer in the past" under this
+  computer's load (load 10-14) - also seen with the installed emulator (no eddy), a little more
+  often with the eddy's ~4000 updates a second. In the printer (dynamic slow-down) not seen.
+- Klipper's [probe] y_offset (-4) disagrees with the factory pair by 4.2 mm; the mesh is right on
+  smooth beds but a bed with a local bump would show it 4.2 mm off in Y.
+- A mesh takes ~7 min (100 points x 2 samples, slowed): no speed-up asked for it; the saved-mesh
+  speed tweak covers prints.
+
+Commits: 98e12e6 (model + describer), 9997267 (describer test), this section and the
+provenance's "Later: the eddy pins". Checks: PRINTER_BOARDS_TEST (eddy 6 checks), cargo test core,
+`cargo check --target x86_64-pc-windows-gnu`, describe-all byte-identical for the 24 other
+models, n32-vectors 38/38 (no N32 change), chip-check above.

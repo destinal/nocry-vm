@@ -166,3 +166,23 @@ FlashForge's own firmware run in the emulator (`-d unimp`, a write trace):
   N32G455 datasheet.
 - The test vectors and their runner (`tools/n32-vectors/`) were written for scribbler from vendor
   documents and the emulator's observed behaviour; they contain no third-party code.
+
+## Later: the eddy pins (2026-12-04)
+
+The model of the Creator 5's two eddy sensors (printer_boards.c `eddy_tip()`, `eddy_count_hz()`;
+cfg.rs `creator5_eddy()`) was written for scribbler from facts, in our own words; no Kalico code
+was copied or translated. Facts and where they came from:
+
+| Fact | Source |
+|---|---|
+| The eBoard counts the probe's oscillator with TIM1 in external-clock mode on PA12 (ARR 499: an update each 500 edges) and has the update's DMA request copy TIM8's free-running count (144 MHz) - so it reads the chip's clock over 500 swings; the levelBoard the same with TIM8 on PA0 (ARR 500) and TIM1 at 128 MHz | Kalico `src/stm32/c5_eboard.c`, `src/stm32/c5_levelboard.c` (already B3) |
+| Both firmwares watch that count for a change against a baseline taken while it has stood still (median/MAD of 11, 2 s): the eBoard triggers on a drop of 20 counts (a rising frequency), the levelBoard on a change of 25 either way; with no counts the eBoard reads "triggered", the levelBoard "open"; a count must come within 0xffff of the chip's clock (so the oscillator must swing faster than about 1.1 MHz) | Kalico `src/c5_eboard.c`, `src/c5_levelboard.c`, `src/c5_endstop.c` |
+| The probe is a pin on the bare carriage ([probe] pin `^!eboard:PG0`, a virtual pin of the eBoard's firmware, x_offset -13, z_offset 0), the levelBoard is read as `[e_stop X/Y/Z]` on `levelboard:PD0` | OpenCreator `printer.probe.cfg`, `printer.base.cfg` (MIT) |
+| The levelBoard is a round cup the offset calibration touches on its bottom (Z first), then on its wall from the middle outwards (X+, Y+, X-, Y-, up to 10 mm, 0.6 mm over the bottom); the bare carriage's pin measures the same cup ("station"), each head's nozzle at station_x + tool_fixture_shift_x; the plate covers it (the pin's heights at X43/Y226 and at the cup differ by 0.8 mm or more only with the plate off) | Kalico `klippy/extras/creator5_toolchanger.py`; OpenCreator `config-docs/CREATOR5_TOOLCHANGER.md`, `printer.creator5.cfg` (t0..t3_measure_x/y/z, station_x/y) |
+| `[ff_eddy]` only sets the threshold at connect; GET_BASIC_PARAM_* (value = baseline, diff = |count - baseline|; it also restarts the calibration) and REMOVE_PEEL_* are manual | Kalico `klippy/extras/ff_eddy.py`; OpenCreator `CREATOR5_TOOLCHANGER.md` |
+
+Not from any source (guesses, said so in the description's guesses): the frequencies (2.0 and
+2.2 MHz), 60 kHz for each millimetre pushed in, the cup's radius (4 mm for a tip's middle),
+its depth (1 mm under the bed's top) and wall (1 mm), that the pin feels only a push from below,
+and the pin's place taken from the factory pair (t0_measure - station) rather than [probe]'s
+y_offset.
