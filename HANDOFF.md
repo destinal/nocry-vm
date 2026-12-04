@@ -9330,3 +9330,46 @@ shared QEMU tree has the klipper_sim_nebula.c.inc link (added by hand).
 5. The status "chips" does not yet carry the unwired-sensor line (it is in <chip>.err).
 6. Then the K1 family on the CFS-C line (prtouch_v3) - not started; tell main first.
 Printers simke, simcr10 (now set chips=emulated), chipswitch: stopped, kept.
+
+## The Creator 5 branch, finished: the half-duplex echo, vendor wording, the N32 vectors, provenance (2026-12-04)
+
+- **Half-duplex fix** (n32g4xx.c `n32_uart_send()`): with USART3's CR3 HDSEL the USART heard its
+  own byte before the board saw it, so `board_uart_out()`'s clear at a datagram's sync byte threw
+  the sync byte's echo away (the chip read `00 06 6F` instead of `05 00 06 6F` before the reply).
+  The board now gets each byte first, then the echo comes. Without HDSEL nothing changed.
+- **Comments** in n32g4xx.c/.h, gd32h737.c and cfg.rs say what the vendor documents say (the two
+  unique-ID copies and their overlap, the H737's calibration addresses and our chosen values
+  1650/1100, the unconfirmed 128 KiB system memory, no port F on the N32G455, no DMA_CHMAPEN on
+  the N32G430, TIM8's update a DMA2 request). Behaviour unchanged.
+- **`tools/n32-vectors/`**: the Creator 5 chip models' register-level tests (35 cases: the N32G455's
+  USART3 and the TMC2209 on its wire, DMA1, timers, converters, RCC/BKP/IWDG and identity words,
+  FlashForge's boot stage, the N32G430, the Creator 5's GD32H737), plus 3 tables checked against
+  the repository (cfg.rs `N32G455_ADC`, gd32h737.c `c5_samples`/`c5_motor_timer`, TMC2209 CRCs).
+  QEMU's qtest accelerator, no firmware run, a fresh emulator a case, about a second (4 cases at
+  once; `-j 1` about 4 s). `gen_vectors.py` writes the JSON files. Lines to the emulator are TCP
+  connections QEMU makes to 127.0.0.1, so it should run alike on Linux, macOS and Windows (run
+  only on Linux so far).
+
+### Tests that need no printer
+
+| Test | How |
+|---|---|
+| printer_boards stand-alone | `cd qemu/hw/arm && cc -DPRINTER_BOARDS_TEST -o t printer_boards.c -lm && ./t` |
+| the simulated chips' engine | `cd qemu/hw/arm && cc -DKLIPPER_SIM_TEST -x c -o t klipper_sim.c.inc -lm && ./t` |
+| RS-485 / CFS / nano | `cd qemu/hw/arm && cc -DT113_RS485_TEST -o t t113_rs485.c creality_cfs.c creality_nano.c -lm && ./t` |
+| unit_bus, bxCAN | `cd qemu/hw/arm && cc -DUNIT_BUS_TEST -o t unit_bus.c -lm && ./t`; `cc -DBXCAN_TEST -o t bxcan.c && ./t` |
+| Creator 5 chip models | `python3 -I tools/n32-vectors/run_vectors.py <build>/qemu-system-arm` (Windows: `py -3 -I ...`, the `.exe`) |
+| host crates | `cd host && cargo test`; the repository's JSON form alone: `cargo test -p scribbler-core json_files` |
+| Windows build of the host | `cd host && cargo check --target x86_64-pc-windows-gnu` |
+| a chip's firmware on its emulator | `tools/chip-check.py SOCKET basics` against `qemu-system-arm -M printer-boards,desc=...,chip=N -serial unix:SOCKET,server=on,wait=off -kernel FW` |
+| describe-all | byte-identical before and after (a private script in the work folder) |
+
+**Checked on the branch's last commit** (private build, `nice -n 10`; nothing installed, no
+printer used): the four emulators build; n32-vectors 38/38 (35 cases, 3 tables; the build before
+the fix fails `tmc-read-half-duplex-polled` only); PRINTER_BOARDS_TEST 66/66; the engine test
+141/141; RS-485, unit_bus and bxCAN all passed; cargo test all green (core 206 passed, 9 ignored); the JSON form test passes; `cargo
+check --target x86_64-pc-windows-gnu` clean, no warnings; chip-check basics PASS on all four
+Creator 5 chips with OpenCreator's Kalico builds (eBoard n32g455ccl7, heaterBoard n32g455rel7,
+levelBoard n32g430f8s7 woken from the boot stage, also after its reset; mainboard gd32h737vgt6;
+each 1.0000 of CLOCK_FREQ), and Klipper's `debug_read` of 0x1FF0F7C0/C2 gives 1650/1100 - the
+same as before these commits.

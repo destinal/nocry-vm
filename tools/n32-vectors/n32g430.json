@@ -1,0 +1,375 @@
+{
+ "suite": "N32G430 (levelBoard)",
+ "desc": {
+  "name": "vectors-n32g430",
+  "kinematics": "corexy",
+  "mcus": [
+   {
+    "name": "levelboard",
+    "family": "n32g430"
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "gpio-layout",
+   "about": "ports at 0x40023400 (A..D, 0x400 apart): mode 0x00, output type 0x04, pull 0x0C, input 0x10, output 0x14, set/reset 0x18; slew 0x08, AF low/high 0x20/0x24 and drive 0x2C keep what is written; a pin set as output reads back on the input register",
+   "source": "Nations N32G430 reference manual GPIO registers",
+   "steps": [
+    [
+     "w",
+     4,
+     1073886208,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073886232,
+     1
+    ],
+    [
+     "r",
+     4,
+     1073886228,
+     1,
+     1
+    ],
+    [
+     "r",
+     4,
+     1073886224,
+     1,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073886232,
+     65536
+    ],
+    [
+     "r",
+     4,
+     1073886224,
+     0,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073886216,
+     3
+    ],
+    [
+     "r",
+     4,
+     1073886216,
+     3
+    ],
+    [
+     "w",
+     4,
+     1073886240,
+     8
+    ],
+    [
+     "r",
+     4,
+     1073886240,
+     8
+    ],
+    [
+     "w",
+     4,
+     1073886244,
+     128
+    ],
+    [
+     "r",
+     4,
+     1073886244,
+     128
+    ],
+    [
+     "w",
+     4,
+     1073886252,
+     1024
+    ],
+    [
+     "r",
+     4,
+     1073886252,
+     1024
+    ],
+    [
+     "r",
+     4,
+     1073890304,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "usart1-sends",
+   "about": "USART1 (STM32F1 layout at 0x40013800) sends a byte written to DR on the chip's serial line",
+   "source": "RM0008 USART; N32G430 USART1 base",
+   "steps": [
+    [
+     "w",
+     4,
+     1073821708,
+     8204
+    ],
+    [
+     "w",
+     4,
+     1073821700,
+     90
+    ],
+    [
+     "out",
+     "5a"
+    ]
+   ]
+  },
+  {
+   "id": "tim8-etr-request-0x32",
+   "desc": {
+    "name": "vectors-n32g430",
+    "kinematics": "corexy",
+    "mcus": [
+     {
+      "name": "levelboard",
+      "family": "n32g430"
+     }
+    ],
+    "coils": [
+     {
+      "pin": "0:PA0",
+      "hz": 1000000
+     }
+    ]
+   },
+   "about": "TIM8 counting PA0's 1 MHz (ETR, AF8) to ARR 500 updates every 501 us; its update DMA request is served by the channel whose request select (+0x10) is 0x32 - here channel 1 - copying TIM1's free-running count (128 MHz) as 16 bits",
+   "source": "N32G430 datasheet AF table (TIM8_ETR on PA0, AF8), N32G430 RM DMA request map (TIM8_UP = 0x32); count values observed",
+   "steps": [
+    [
+     "w",
+     4,
+     1073872912,
+     1073818660
+    ],
+    [
+     "w",
+     4,
+     1073872916,
+     536870976
+    ],
+    [
+     "w",
+     4,
+     1073872908,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073872920,
+     50
+    ],
+    [
+     "w",
+     4,
+     1073872904,
+     9507
+    ],
+    [
+     "w",
+     4,
+     1073818664,
+     0
+    ],
+    [
+     "w",
+     4,
+     1073818668,
+     65535
+    ],
+    [
+     "w",
+     4,
+     1073818624,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073820712,
+     0
+    ],
+    [
+     "w",
+     4,
+     1073820716,
+     500
+    ],
+    [
+     "w",
+     4,
+     1073820680,
+     16384
+    ],
+    [
+     "w",
+     4,
+     1073820684,
+     256
+    ],
+    [
+     "w",
+     4,
+     1073820672,
+     1
+    ],
+    [
+     "step",
+     400000
+    ],
+    [
+     "r",
+     4,
+     1073872896,
+     0,
+     2
+    ],
+    [
+     "step",
+     200000
+    ],
+    [
+     "r",
+     4,
+     1073872896,
+     2,
+     2
+    ],
+    [
+     "r",
+     2,
+     536870976,
+     64128
+    ],
+    [
+     "r",
+     4,
+     3758154240,
+     2048,
+     2048
+    ]
+   ]
+  },
+  {
+   "id": "other-request-code-not-served",
+   "desc": {
+    "name": "vectors-n32g430",
+    "kinematics": "corexy",
+    "mcus": [
+     {
+      "name": "levelboard",
+      "family": "n32g430"
+     }
+    ],
+    "coils": [
+     {
+      "pin": "0:PA0",
+      "hz": 1000000
+     }
+    ]
+   },
+   "about": "the same with request select 0x31: nothing moves",
+   "source": "N32G430 RM DMA request selection",
+   "steps": [
+    [
+     "w",
+     4,
+     1073872912,
+     1073818660
+    ],
+    [
+     "w",
+     4,
+     1073872916,
+     536870976
+    ],
+    [
+     "w",
+     4,
+     1073872908,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073872920,
+     49
+    ],
+    [
+     "w",
+     4,
+     1073872904,
+     1315
+    ],
+    [
+     "w",
+     4,
+     1073820716,
+     500
+    ],
+    [
+     "w",
+     4,
+     1073820680,
+     16384
+    ],
+    [
+     "w",
+     4,
+     1073820684,
+     256
+    ],
+    [
+     "w",
+     4,
+     1073820672,
+     1
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "r",
+     4,
+     1073872896,
+     0,
+     2
+    ]
+   ]
+  },
+  {
+   "id": "identity",
+   "about": "flash size word 64 (KiB)",
+   "source": "N32G430F8 datasheet (64 KiB flash)",
+   "steps": [
+    [
+     "r",
+     2,
+     536868832,
+     64
+    ]
+   ]
+  }
+ ]
+}

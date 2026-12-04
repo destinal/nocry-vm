@@ -1,0 +1,256 @@
+{
+ "suite": "N32G455 DMA1 and TIM1's edge counting",
+ "desc": {
+  "name": "vectors-n32g455",
+  "kinematics": "corexy",
+  "mcus": [
+   {
+    "name": "eboard",
+    "family": "n32g455"
+   }
+  ],
+  "drivers": [
+   {
+    "tx": "0:PB10",
+    "rx": "0:PB10",
+    "version": 33
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "dma-registers-read-back",
+   "about": "channel registers read back as written (CNDTR 16 bits); ISR starts 0; IFCR clears by writing 1",
+   "source": "RM0008 DMA registers; N32G45x RM DMA_CHSELx at +0x10 of a channel",
+   "steps": [
+    [
+     "w",
+     4,
+     1073872992,
+     1073820708
+    ],
+    [
+     "w",
+     4,
+     1073872996,
+     536870976
+    ],
+    [
+     "w",
+     4,
+     1073872988,
+     74565
+    ],
+    [
+     "w",
+     4,
+     1073873000,
+     24
+    ],
+    [
+     "w",
+     4,
+     1073872984,
+     10528
+    ],
+    [
+     "r",
+     4,
+     1073872992,
+     1073820708
+    ],
+    [
+     "r",
+     4,
+     1073872996,
+     536870976
+    ],
+    [
+     "r",
+     4,
+     1073872988,
+     9029
+    ],
+    [
+     "r",
+     4,
+     1073873000,
+     24
+    ],
+    [
+     "r",
+     4,
+     1073872984,
+     10528
+    ],
+    [
+     "r",
+     4,
+     1073872896,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "tim1-etr-update-dma-snapshot",
+   "desc": {
+    "name": "vectors-n32g455",
+    "kinematics": "corexy",
+    "mcus": [
+     {
+      "name": "eboard",
+      "family": "n32g455"
+     }
+    ],
+    "drivers": [
+     {
+      "tx": "0:PB10",
+      "rx": "0:PB10",
+      "version": 33
+     }
+    ],
+    "coils": [
+     {
+      "pin": "0:PA12",
+      "hz": 1000000
+     }
+    ]
+   },
+   "about": "TIM1 in external clock mode 2 (SMCR ECE) counts the 1 MHz the board puts on PA12 (TIM1_ETR); with ARR = 499 it updates every 500 us; UDE makes each update a DMA request, served by channel 5, which copies TIM8's count (TIM8 free-running at the 144 MHz processor clock, PSC 0) into RAM; the channel is circular with CNDTR 1, so it stays 1 and its complete flag (ISR bit 17) is set",
+   "source": "RM0008 TIM external clock mode 2, DMA request map (TIM1_UP ch5); N32G45x datasheet TIM1_ETR = PA12; clock rates: observed (TIM1/TIM8 at the processor clock as the Creator 5 firmware selects)",
+   "steps": [
+    [
+     "w",
+     4,
+     1073872992,
+     1073820708
+    ],
+    [
+     "w",
+     4,
+     1073872996,
+     536870976
+    ],
+    [
+     "w",
+     4,
+     1073872988,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073873000,
+     24
+    ],
+    [
+     "w",
+     4,
+     1073872984,
+     10531
+    ],
+    [
+     "w",
+     4,
+     1073820712,
+     0
+    ],
+    [
+     "w",
+     4,
+     1073820716,
+     65535
+    ],
+    [
+     "w",
+     4,
+     1073820672,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073818664,
+     0
+    ],
+    [
+     "w",
+     4,
+     1073818668,
+     499
+    ],
+    [
+     "w",
+     4,
+     1073818632,
+     16384
+    ],
+    [
+     "w",
+     4,
+     1073818636,
+     256
+    ],
+    [
+     "w",
+     4,
+     1073818644,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073818624,
+     1
+    ],
+    [
+     "step",
+     250000
+    ],
+    [
+     "r",
+     4,
+     1073818660,
+     250
+    ],
+    [
+     "r",
+     4,
+     1073872896,
+     0,
+     131072
+    ],
+    [
+     "step",
+     260000
+    ],
+    [
+     "r",
+     4,
+     1073872896,
+     131072,
+     131072
+    ],
+    [
+     "r",
+     4,
+     1073872988,
+     1
+    ],
+    [
+     "r",
+     2,
+     536870976,
+     6464
+    ],
+    [
+     "r",
+     4,
+     3758154240,
+     32768,
+     32768
+    ]
+   ]
+  }
+ ]
+}

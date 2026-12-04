@@ -1,0 +1,40 @@
+{
+ "suite": "TMC2209 single-wire UART frames (board_uart_out / driver_reply)",
+ "source": "Analog Devices/Trinamic TMC2209 datasheet, UART single wire interface",
+ "frames": [
+  {
+   "what": "read IOIN, node 0",
+   "request": "0500066f",
+   "reply": "05ff06210000404f"
+  },
+  {
+   "what": "read IFCNT after no writes",
+   "request": "0500028f",
+   "reply": "05ff02000000004c"
+  },
+  {
+   "what": "write GCONF = 5 (no reply)",
+   "request": "0500800000000520",
+   "reply": ""
+  },
+  {
+   "what": "read IFCNT after one write",
+   "request": "0500028f",
+   "reply": "05ff0200000001c5"
+  },
+  {
+   "what": "read IOIN, node 3 (every driver answers whatever the node; the first on the wire speaks)",
+   "request": "05030682",
+   "reply": "05ff06210000404f"
+  },
+  {
+   "what": "bad CRC: ignored, no reply",
+   "request": "05000600",
+   "reply": ""
+  }
+ ],
+ "crc_check": {
+  "input": "050006",
+  "crc": "6f"
+ }
+}

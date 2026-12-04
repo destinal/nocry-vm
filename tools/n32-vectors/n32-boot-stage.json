@@ -1,0 +1,333 @@
+{
+ "suite": "FlashForge boot stage in front of the N32 application",
+ "desc": {
+  "name": "vectors-n32g455",
+  "kinematics": "corexy",
+  "mcus": [
+   {
+    "name": "eboard",
+    "family": "n32g455"
+   }
+  ],
+  "drivers": [
+   {
+    "tx": "0:PB10",
+    "rx": "0:PB10",
+    "version": 33
+   }
+  ]
+ },
+ "firmware": {
+  "records": [
+   [
+    134283264,
+    "0010002001010108"
+   ]
+  ]
+ },
+ "cases": [
+  {
+   "id": "resident-after-power-on",
+   "about": "after power-on the boot stage holds the chip: \"Ready\\r\\n\" on USART1 repeatedly; the vector table register is the flash's start",
+   "source": "OpenCreator's wake script 08-mcu-wake.sh and notes CREATOR5_MCU_WAKE.md (MIT): banner \"Ready\", waits up to 4 s; interval 500 ms: observed (our choice)",
+   "steps": [
+    [
+     "step",
+     1100000000
+    ],
+    [
+     "out_has",
+     "52656164790d0a",
+     2
+    ],
+    [
+     "r",
+     4,
+     3758157064,
+     134217728
+    ]
+   ]
+  },
+  {
+   "id": "wake-with-A",
+   "about": "\"A\" is answered with 0x06 and the application starts (vector table register = 0x08010000); no more banners",
+   "source": "OpenCreator wake script (MIT): send \"A\", expect 0x06",
+   "steps": [
+    [
+     "step",
+     600000000
+    ],
+    [
+     "drain"
+    ],
+    [
+     "in",
+     "41"
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "out",
+     "06"
+    ],
+    [
+     "r",
+     4,
+     3758157064,
+     134283264
+    ],
+    [
+     "step",
+     2000000000
+    ],
+    [
+     "out",
+     ""
+    ]
+   ]
+  },
+  {
+   "id": "other-bytes-ignored",
+   "about": "a byte other than \"A\" is taken and ignored; the banner goes on",
+   "source": "observed (our choice; FlashForge's flashing commands are not modelled)",
+   "steps": [
+    [
+     "step",
+     100000000
+    ],
+    [
+     "in",
+     "55"
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "step",
+     1100000000
+    ],
+    [
+     "out_has",
+     "52656164790d0a",
+     2
+    ],
+    [
+     "r",
+     4,
+     3758157064,
+     134217728
+    ]
+   ]
+  },
+  {
+   "id": "reset-with-flag-starts-application",
+   "about": "BKP DR1 = 0x1234, then a system reset (AIRCR SYSRESETREQ): the eBoard/heaterBoard boot stage starts the application at once - no banner, vector table register 0x08010000",
+   "source": "the Creator 5 firmware's reset command leaves 0x1234 in BKP DR1 (a firmware fact; see docs/creator5-provenance.md)",
+   "steps": [
+    [
+     "step",
+     20000000
+    ],
+    [
+     "in",
+     "41"
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "drain"
+    ],
+    [
+     "w",
+     4,
+     1073769476,
+     4660
+    ],
+    [
+     "w",
+     4,
+     3758157068,
+     100270084
+    ],
+    [
+     "step",
+     1100000000
+    ],
+    [
+     "out",
+     ""
+    ],
+    [
+     "r",
+     4,
+     3758157064,
+     134283264
+    ]
+   ]
+  },
+  {
+   "id": "reset-without-flag-resident",
+   "about": "BKP DR1 = 0 then a system reset: resident again, banners",
+   "source": "as above",
+   "steps": [
+    [
+     "step",
+     20000000
+    ],
+    [
+     "in",
+     "41"
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "drain"
+    ],
+    [
+     "w",
+     4,
+     1073769476,
+     0
+    ],
+    [
+     "w",
+     4,
+     3758157068,
+     100270084
+    ],
+    [
+     "step",
+     1100000000
+    ],
+    [
+     "out_has",
+     "52656164790d0a",
+     2
+    ],
+    [
+     "r",
+     4,
+     3758157064,
+     134217728
+    ]
+   ]
+  },
+  {
+   "id": "g430-resident-even-with-flag",
+   "desc": {
+    "name": "vectors-n32g430",
+    "kinematics": "corexy",
+    "mcus": [
+     {
+      "name": "levelboard",
+      "family": "n32g430"
+     }
+    ]
+   },
+   "firmware": {
+    "records": [
+     [
+      134234112,
+      "0010002001410008"
+     ]
+    ]
+   },
+   "about": "the levelBoard (N32G430, application at 0x08004000) stays resident after every reset",
+   "source": "OpenCreator notes (MIT): boards come up in the boot stage after every reset",
+   "steps": [
+    [
+     "step",
+     20000000
+    ],
+    [
+     "drain"
+    ],
+    [
+     "in",
+     "41"
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "out",
+     "06"
+    ],
+    [
+     "r",
+     4,
+     3758157064,
+     134234112
+    ],
+    [
+     "w",
+     4,
+     3758157068,
+     100270084
+    ],
+    [
+     "step",
+     1100000000
+    ],
+    [
+     "out_has",
+     "52656164790d0a",
+     2
+    ],
+    [
+     "r",
+     4,
+     3758157064,
+     134217728
+    ]
+   ]
+  },
+  {
+   "id": "no-boot-stage",
+   "desc": {
+    "name": "vectors-n32g455",
+    "kinematics": "corexy",
+    "mcus": [
+     {
+      "name": "eboard",
+      "family": "n32g455",
+      "boot_stage": false
+     }
+    ],
+    "drivers": [
+     {
+      "tx": "0:PB10",
+      "rx": "0:PB10",
+      "version": 33
+     }
+    ]
+   },
+   "about": "desc \"boot_stage\": false: the application at once, no banner",
+   "source": "our design",
+   "steps": [
+    [
+     "step",
+     1100000000
+    ],
+    [
+     "out",
+     ""
+    ],
+    [
+     "r",
+     4,
+     3758157064,
+     134283264
+    ]
+   ]
+  }
+ ]
+}

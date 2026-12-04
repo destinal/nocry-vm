@@ -1,0 +1,216 @@
+{
+ "suite": "N32G455 timers (STM32F1 layout)",
+ "desc": {
+  "name": "vectors-n32g455",
+  "kinematics": "corexy",
+  "mcus": [
+   {
+    "name": "eboard",
+    "family": "n32g455"
+   }
+  ],
+  "drivers": [
+   {
+    "tx": "0:PB10",
+    "rx": "0:PB10",
+    "version": 33
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "tim2-counts-at-72mhz-over-psc",
+   "about": "TIM2 with PSC 71 counts 1 MHz (72 MHz timer clock: APB1 x2); EGR UG restarts the count",
+   "source": "RM0008 TIMx CNT/PSC/ARR/EGR; N32G455 clock tree (144 MHz, APB1 timers at 72 MHz) - datasheet",
+   "steps": [
+    [
+     "w",
+     4,
+     1073741864,
+     71
+    ],
+    [
+     "w",
+     4,
+     1073741868,
+     65535
+    ],
+    [
+     "w",
+     4,
+     1073741824,
+     1
+    ],
+    [
+     "step",
+     1000000
+    ],
+    [
+     "r",
+     4,
+     1073741860,
+     1000
+    ],
+    [
+     "w",
+     4,
+     1073741844,
+     1
+    ],
+    [
+     "r",
+     4,
+     1073741860,
+     0
+    ],
+    [
+     "r",
+     4,
+     1073741844,
+     0
+    ],
+    [
+     "step",
+     5000
+    ],
+    [
+     "r",
+     4,
+     1073741860,
+     5
+    ]
+   ]
+  },
+  {
+   "id": "tim1-counts-at-144mhz-over-psc",
+   "about": "TIM1 with PSC 143 counts 1 MHz (TIM1/TIM8 on the processor clock)",
+   "source": "observed (the Creator 5 firmware selects the system clock for TIM1/TIM8: RCC CFG2 bit 29)",
+   "steps": [
+    [
+     "w",
+     4,
+     1073818664,
+     143
+    ],
+    [
+     "w",
+     4,
+     1073818668,
+     65535
+    ],
+    [
+     "w",
+     4,
+     1073818624,
+     1
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "r",
+     4,
+     1073818660,
+     2000
+    ]
+   ]
+  },
+  {
+   "id": "tim2-update-flag-and-interrupt",
+   "about": "ARR 999 at 1 MHz: an update each ms sets SR UIF; with DIER UIE TIM2's interrupt (28) is pending; writing 0 to UIF clears it",
+   "source": "RM0008 TIMx SR/DIER; STM32F1/N32G45x vector table (TIM2 = 28)",
+   "steps": [
+    [
+     "w",
+     4,
+     1073741864,
+     71
+    ],
+    [
+     "w",
+     4,
+     1073741868,
+     999
+    ],
+    [
+     "w",
+     4,
+     1073741836,
+     1
+    ],
+    [
+     "w",
+     4,
+     1073741824,
+     1
+    ],
+    [
+     "step",
+     500000
+    ],
+    [
+     "r",
+     4,
+     1073741840,
+     0,
+     1
+    ],
+    [
+     "step",
+     600000
+    ],
+    [
+     "r",
+     4,
+     1073741840,
+     1,
+     1
+    ],
+    [
+     "r",
+     4,
+     3758154240,
+     268435456,
+     268435456
+    ],
+    [
+     "w",
+     4,
+     1073741840,
+     0
+    ],
+    [
+     "r",
+     4,
+     1073741840,
+     0,
+     1
+    ]
+   ]
+  },
+  {
+   "id": "tim-stopped-holds-count",
+   "about": "a written CNT holds while CR1 CEN = 0",
+   "source": "RM0008",
+   "steps": [
+    [
+     "w",
+     4,
+     1073741860,
+     1234
+    ],
+    [
+     "step",
+     1000000
+    ],
+    [
+     "r",
+     4,
+     1073741860,
+     1234
+    ]
+   ]
+  }
+ ]
+}

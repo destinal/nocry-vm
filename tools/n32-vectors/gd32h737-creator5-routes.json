@@ -1,0 +1,48 @@
+{
+ "suite": "GD32H737 Creator 5 motor-current sampling routes (gd32h737.c c5_samples / c5_motor_timer)",
+ "about": "TIMER4's compare channel -> converter group -> how the two results reach memory -> whose currents; and which timer drives each motor (by its step 'pin'). Firmware configuration facts, to be confirmed from the stock firmware's TRIGSEL/DMAMUX writes (docs/creator5-provenance.md)",
+ "routes": [
+  {
+   "timer4_channel": 0,
+   "converter": 1,
+   "group": "routine",
+   "dma0_channel": 1,
+   "motor": "PJ8"
+  },
+  {
+   "timer4_channel": 1,
+   "converter": 1,
+   "group": "inserted",
+   "dma0_channel": null,
+   "motor": null
+  },
+  {
+   "timer4_channel": 2,
+   "converter": 0,
+   "group": "routine",
+   "dma0_channel": 0,
+   "motor": "PJ0"
+  },
+  {
+   "timer4_channel": 3,
+   "converter": 0,
+   "group": "inserted",
+   "dma0_channel": null,
+   "motor": "PJ4"
+  }
+ ],
+ "motor_timers": {
+  "PJ0": "TIMER7",
+  "PJ4": "TIMER3",
+  "PJ8": "TIMER1"
+ },
+ "interrupts": {
+  "DMA0_CH0": 11,
+  "DMA0_CH1": 12,
+  "ADC0_1": 18,
+  "USART0": 37
+ },
+ "dma_flags": "routine result by DMA: the channel's full-transfer flag and half-transfer flag in DMA0 INTF0 (channel 0: bits 5 and 4; channel 1: bits 11 and 10); two 32-bit words written at the channel's memory-0 address (M0ADDR: channel 0 at DMA0+0x1C, channel 1 at +0x34)",
+ "no_motor_value": 8192,
+ "source": "GD32H737 datasheet and GD32H7xx firmware library (DMA, interrupt numbers); routing: firmware configuration"
+}

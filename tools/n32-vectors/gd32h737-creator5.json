@@ -1,0 +1,197 @@
+{
+ "suite": "GD32H737 on the Creator 5's mainboard",
+ "desc": {
+  "name": "vectors-h737-c5",
+  "kinematics": "corexy",
+  "mcus": [
+   {
+    "name": "mcu",
+    "family": "gd32h737",
+    "board": "creator5"
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "calibration-words",
+   "about": "system memory at 0x1FF00000 (128 KiB, read only, 0xFF where nothing is defined): the temperature sensor's factory calibration half-words at 0x1FF0F7C0 = 1650 and 0x1FF0F7C2 = 1100; a write changes nothing",
+   "source": "GD32H737 datasheet Rev1.9, 4.18 Table 4-49 (calibration addresses), Table 2-2 (system memory base; the 128 KiB size is a choice); values: chosen, not a real chip's",
+   "steps": [
+    [
+     "r",
+     2,
+     535885760,
+     1650
+    ],
+    [
+     "r",
+     2,
+     535885762,
+     1100
+    ],
+    [
+     "r",
+     4,
+     535822336,
+     4294967295
+    ],
+    [
+     "w",
+     2,
+     535885760,
+     0
+    ],
+    [
+     "r",
+     2,
+     535885760,
+     1650
+    ]
+   ]
+  },
+  {
+   "id": "rstsck-irc32k-ready",
+   "about": "RCU_RSTSCK (0x58024474): IRC32KSTB (bit 1) shows IRC32KEN (bit 0)",
+   "source": "GD32H7xx firmware library gd32h7xx_rcu.h (RCU_RSTSCK at RCU + 0x74, IRC32KEN bit 0, IRC32KSTB bit 1)",
+   "steps": [
+    [
+     "w",
+     4,
+     1476543604,
+     1
+    ],
+    [
+     "r",
+     4,
+     1476543604,
+     3,
+     3
+    ],
+    [
+     "w",
+     4,
+     1476543604,
+     0
+    ],
+    [
+     "r",
+     4,
+     1476543604,
+     0,
+     3
+    ]
+   ]
+  },
+  {
+   "id": "usart0-is-the-line",
+   "about": "the printer's line is USART0 (0x40011000): enabled with CTL0 UEN|REN|TEN, a byte to TDATA (+0x28) goes out; a byte in sets STAT RBNE (bit 5) and is read from RDATA (+0x24)",
+   "source": "GD32H737 datasheet Rev1.9 Table 2-2 (USART0 at 0x40011000); GD32H7xx firmware library (USART registers)",
+   "steps": [
+    [
+     "w",
+     4,
+     1073811456,
+     13
+    ],
+    [
+     "w",
+     4,
+     1073811496,
+     65
+    ],
+    [
+     "out",
+     "41"
+    ],
+    [
+     "in",
+     "42"
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "r",
+     4,
+     1073811484,
+     32,
+     32
+    ],
+    [
+     "r",
+     4,
+     1073811492,
+     66
+    ]
+   ]
+  },
+  {
+   "id": "k3-unchanged",
+   "desc": {
+    "name": "vectors-h737-k3",
+    "kinematics": "corexy",
+    "mcus": [
+     {
+      "name": "mcu",
+      "family": "gd32h737"
+     }
+    ]
+   },
+   "about": "without \"board\": \"creator5\" (the K3): the line is USART2 (0x40004800), RSTSCK has no ready bit set by the emulator, nothing at 0x1FF0F7C0's ROM",
+   "source": "our design (the K3 stays as on main)",
+   "steps": [
+    [
+     "w",
+     4,
+     1073760256,
+     13
+    ],
+    [
+     "w",
+     4,
+     1073760296,
+     65
+    ],
+    [
+     "out",
+     "41"
+    ],
+    [
+     "in",
+     "42"
+    ],
+    [
+     "step",
+     2000000
+    ],
+    [
+     "r",
+     4,
+     1073760284,
+     32,
+     32
+    ],
+    [
+     "r",
+     4,
+     1073760292,
+     66
+    ],
+    [
+     "w",
+     4,
+     1476543604,
+     1
+    ],
+    [
+     "r",
+     4,
+     1476543604,
+     1,
+     3
+    ]
+   ]
+  }
+ ]
+}
