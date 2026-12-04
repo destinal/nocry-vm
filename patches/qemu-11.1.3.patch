@@ -1733,10 +1733,42 @@ index 040cf15..64f0b2b 100644
                      if (s->data_len == 0) {
                          s->mode = USB_MSDM_CSW;
 diff --git a/hw/usb/hcd-dwc2.c b/hw/usb/hcd-dwc2.c
-index cd3b611..290efa8 100644
+index cd3b611..b72a9b2 100644
 --- a/hw/usb/hcd-dwc2.c
 +++ b/hw/usb/hcd-dwc2.c
-@@ -220,6 +220,138 @@ static const char *dirs[] = {
+@@ -61,17 +61,28 @@
+ #define get_bit(data, bitmask) \
+     (!!((data) & (bitmask)))
+ 
++/*
++ * scribbler: the line's level as last set, kept per controller (DWC2Extra).  QEMU kept it in
++ * one static for every DWC2 of the machine: with two controllers (the X2600's OTG and its
++ * second host) one controller's raise was taken for the other's and dropped - its interrupt
++ * never reached the guest while the other's line was up, and its transfers timed out
++ * (cdc_ether's probe behind the second controller: -145 while the first had a hub on it).
++ */
++typedef struct DWC2Extra DWC2Extra;
++static DWC2Extra *dwc2_extra(DWC2State *s);
++static int *dwc2_irq_level(DWC2State *s);
++
+ /* update irq line */
+ static inline void dwc2_update_irq(DWC2State *s)
+ {
+-    static int oldlevel;
++    int *oldlevel = dwc2_irq_level(s);
+     int level = 0;
+ 
+     if ((s->gintsts & s->gintmsk) && (s->gahbcfg & GAHBCFG_GLBL_INTR_EN)) {
+         level = 1;
+     }
+-    if (level != oldlevel) {
+-        oldlevel = level;
++    if (level != *oldlevel) {
++        *oldlevel = level;
+         trace_usb_dwc2_update_irq(level);
+         qemu_set_irq(s->irq, level);
+     }
+@@ -220,6 +231,144 @@ static const char *dirs[] = {
      "Out", "In"
  };
  
@@ -1773,13 +1805,14 @@ index cd3b611..290efa8 100644
 +    uint8_t data[DWC2_MAX_XFER_SIZE > 4096 ? 4096 : DWC2_MAX_XFER_SIZE];
 +} DWC2Surplus;
 +
-+typedef struct DWC2Extra {
++struct DWC2Extra {
 +    DWC2State *s;
 +    DWC2Split split[DWC2_SPLITS];
 +    DWC2Surplus surplus[DWC2_SURPLUS];
 +    uint32_t glen[DWC2_NB_CHAN];        /* an IN asked of the device in whole device packets: the guest's size */
 +    bool isoc_said;
-+} DWC2Extra;
++    int irq_level;                      /* the interrupt line as last set (dwc2_update_irq) */
++};
 +
 +static DWC2Extra *dwc2_extra(DWC2State *s)
 +{
@@ -1799,6 +1832,11 @@ index cd3b611..290efa8 100644
 +        }
 +    }
 +    g_assert_not_reached();
++}
++
++static int *dwc2_irq_level(DWC2State *s)
++{
++    return &dwc2_extra(s)->irq_level;
 +}
 +
 +static DWC2Split *dwc2_split_find(DWC2Extra *x, uint32_t devadr, uint32_t epnum,
@@ -1875,7 +1913,7 @@ index cd3b611..290efa8 100644
  static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
                                 USBEndpoint *ep, uint32_t index, bool send)
  {
-@@ -230,6 +362,13 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+@@ -230,6 +379,13 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
      uint32_t chan, epnum, epdir, eptype, mps, pid, pcnt, len, tlen, intr = 0;
      uint32_t tpcnt, stsidx, actual = 0;
      bool do_intr = false, done = false;
@@ -1889,7 +1927,7 @@ index cd3b611..290efa8 100644
  
      epnum = get_field(hcchar, HCCHAR_EPNUM);
      epdir = get_bit(hcchar, HCCHAR_EPDIR);
-@@ -262,15 +401,66 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+@@ -262,15 +418,66 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
          pid = epdir ? USB_TOKEN_IN : USB_TOKEN_OUT;
      }
  
@@ -1961,7 +1999,7 @@ index cd3b611..290efa8 100644
              trace_usb_dwc2_memory_read(hcdma, tlen);
              if (dma_memory_read(&s->dma_as, hcdma, s->usb_buf[chan], tlen,
                                  MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
-@@ -278,10 +468,37 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+@@ -278,10 +485,37 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
                                __func__);
              }
          }
@@ -1999,7 +2037,7 @@ index cd3b611..290efa8 100644
          usb_packet_addbuf(&p->packet, s->usb_buf[chan], tlen);
          p->async = DWC2_ASYNC_NONE;
          usb_handle_packet(dev, &p->packet);
-@@ -289,6 +506,7 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+@@ -289,6 +523,7 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
          tlen = p->len;
      }
  
@@ -2007,7 +2045,7 @@ index cd3b611..290efa8 100644
      stsidx = -p->packet.status;
      assert(stsidx < sizeof(pstatus) / sizeof(*pstatus));
      actual = p->packet.actual_length;
-@@ -320,6 +538,23 @@ babble:
+@@ -320,6 +555,23 @@ babble:
          return;
      }
  
@@ -2031,7 +2069,7 @@ index cd3b611..290efa8 100644
      if (p->packet.status == USB_RET_SUCCESS) {
          if (actual > tlen) {
              p->packet.status = USB_RET_BABBLE;
-@@ -384,6 +619,13 @@ babble:
+@@ -384,6 +636,13 @@ babble:
          s->hreg1[index + 2] |= intr;
          p->needs_service = false;
          trace_usb_dwc2_packet_done(pstatus[stsidx], actual, len, pcnt);
@@ -2045,7 +2083,7 @@ index cd3b611..290efa8 100644
          dwc2_update_hc_irq(s, index);
          return;
      }
-@@ -401,6 +643,15 @@ babble:
+@@ -401,6 +660,15 @@ babble:
      if (do_intr) {
          dwc2_update_hc_irq(s, index);
      }
@@ -2061,7 +2099,7 @@ index cd3b611..290efa8 100644
  }
  
  /* Attach or detach a device on root hub */
-@@ -461,9 +712,32 @@ static void dwc2_attach(USBPort *port)
+@@ -461,9 +729,32 @@ static void dwc2_attach(USBPort *port)
      dwc2_raise_global_irq(s, GINTSTS_PRTINT);
  }
  
@@ -2094,7 +2132,7 @@ index cd3b611..290efa8 100644
  
      trace_usb_dwc2_detach(port);
      assert(port->index == 0);
-@@ -478,8 +752,22 @@ static void dwc2_detach(USBPort *port)
+@@ -478,8 +769,22 @@ static void dwc2_detach(USBPort *port)
  
  static void dwc2_child_detach(USBPort *port, USBDevice *child)
  {
@@ -2117,7 +2155,7 @@ index cd3b611..290efa8 100644
  }
  
  static void dwc2_wakeup(USBPort *port)
-@@ -490,8 +778,16 @@ static void dwc2_wakeup(USBPort *port)
+@@ -490,8 +795,16 @@ static void dwc2_wakeup(USBPort *port)
      assert(port->index == 0);
  
      if (s->hprt0 & HPRT0_SUSP) {
@@ -2135,7 +2173,7 @@ index cd3b611..290efa8 100644
      }
  
      qemu_bh_schedule(s->async_bh);
-@@ -905,8 +1201,16 @@ static void dwc2_hreg0_write(void *ptr, hwaddr addr, int index, uint64_t val,
+@@ -905,8 +1218,16 @@ static void dwc2_hreg0_write(void *ptr, hwaddr addr, int index, uint64_t val,
          /* don't allow clearing of read-only bits */
          val |= old & (HPRT0_SPD_MASK | HPRT0_LNSTS_MASK | HPRT0_OVRCURRACT |
                        HPRT0_CONNSTS);
@@ -2154,7 +2192,7 @@ index cd3b611..290efa8 100644
          /* don't allow setting of self-setting bits */
          if (!(old & HPRT0_ENA) && (val & HPRT0_ENA)) {
              val &= ~HPRT0_ENA;
-@@ -1042,6 +1346,15 @@ static void dwc2_hreg1_write(void *ptr, hwaddr addr, int index, uint64_t val,
+@@ -1042,6 +1363,15 @@ static void dwc2_hreg1_write(void *ptr, hwaddr addr, int index, uint64_t val,
      *mmio = val;
  
      if (disflg) {
@@ -2170,7 +2208,7 @@ index cd3b611..290efa8 100644
          /* set ChHltd in HCINT */
          s->hreg1[(index & ~7) + 2] |= HCINTMSK_CHHLTD;
          iflg = 1;
-@@ -1274,10 +1587,21 @@ static void dwc2_reset_enter(Object *obj, ResetType type)
+@@ -1274,10 +1604,21 @@ static void dwc2_reset_enter(Object *obj, ResetType type)
                   ((DWC2_NB_CHAN - 1) << GHWCFG2_NUM_HOST_CHAN_SHIFT) |
                   (GHWCFG2_INT_DMA_ARCH << GHWCFG2_ARCHITECTURE_SHIFT) |
                   (GHWCFG2_OP_MODE_NO_SRP_CAPABLE_HOST << GHWCFG2_OP_MODE_SHIFT);
