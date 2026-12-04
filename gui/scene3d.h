@@ -163,6 +163,17 @@ public:
         reshape();
         redraw();
     }
+    // The front door and the top lid open or shut (the Creator 5 Pro's status "doors"): the look's
+    // parts marked "shown": "door shut" / "door open" ("lid ...") are drawn for the one it is.
+    void setDoors(bool door, bool lid)
+    {
+        if (door == doorOpen && lid == lidOpen)
+            return;
+        doorOpen = door;
+        lidOpen = lid;
+        reshape();
+        redraw();
+    }
     void clearPlastic()
     {
         nvm_motion_clear(motion);
@@ -578,6 +589,7 @@ protected:
         bool faint = false;         // a cosmetic part: drawn see-through when the window asks for it
         bool tint = false;          // col "filament": in the colour of its tool head's filament (a changer of kind "heads")
         bool plate = false;         // "plate": true - a part of the build plate, gone when that is taken off (setPlate)
+        quint8 shown = 0;           // "shown": "door shut" | "door open" | "lid shut" | "lid open" - only then (setDoors); 0: always
     };
     // the parts of a look that stand still: boxes and round ones, those on top of the frame last
     struct Still {
@@ -857,6 +869,7 @@ protected:
             out[k].toOn = toOn;
             out[k].faint = faint;
             out[k].plate = p["plate"].toBool();
+            out[k].shown = quint8(QStringList{"door shut", "door open", "lid shut", "lid open"}.indexOf(p["shown"].toString()) + 1);
             out[k].tint = tint && !(kind == "spool" && k > first);
         }
         // "mirror": the same again the other way round in X, about the bed's middle (the head's
@@ -1056,6 +1069,9 @@ protected:
             for (const QVector3D &f : t.from)
                 grow(f + QVector3D(0, 0, t.rise * 0.75f), 0);
         for (Bar &b : bars) {
+            // (a door or lid drawn shut or open, as the printer's status says: setDoors)
+            if (b.shown && (b.shown - 1) % 2 != ((b.shown <= 2 ? doorOpen : lidOpen) ? 1 : 0))
+                continue;
             if (b.on == OnFrame && b.toOn == OnFrame) {
                 b.a += look.origin;
                 b.b += look.origin;
@@ -1779,6 +1795,7 @@ protected:
     Still frameStill, faintStill;   // the look's parts that stand still: solid ones, cosmetic ones (reshape())
     Still bedStill, headStill;      // the bed's plate (its low part) and the look's parts on the bed; those on the head: each drawn shifted to where it is
     bool plateOn = true;            // the build plate is on the bed (setPlate)
+    bool doorOpen = false, lidOpen = false;     // (setDoors)
     QSet<quint8> faintOn;           // the anchors whose parts are cosmetic (looks.json "faint")
     bool seeThrough = false;        // the cosmetic parts drawn faint (setSeeThrough())
     QVector3D nozzleAt;             // where the head is drawn (buildMachine())

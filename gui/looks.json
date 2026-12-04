@@ -732,11 +732,14 @@
     {"name": "back liner", "c": ["W/2", "D-WALL-1", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["W-2*POST", 2, "TOP-BAND-FLOOR-PLINTH"], "col": "inside"},
     {"name": "left wall", "c": ["WALL/2", "D/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": ["WALL", "D-2*POST", "TOP-BAND-FLOOR-PLINTH"], "col": "frame"},
     {"name": "left liner", "c": ["WALL+1", "D/2", "(FLOOR+PLINTH+TOP-BAND)/2"], "s": [2, "D-2*POST", "TOP-BAND-FLOOR-PLINTH"], "col": "inside"},
-    {"name": "door frame", "kind": "edges", "from": ["POST-4", -3, "FLOOR+PLINTH"], "to": ["W-POST+4", 1, "TOP-BAND"], "p": "DOOR", "col": "#1c1d1f"},
-    {"name": "door handle", "c": ["W-POST-26", -7, "(FLOOR+PLINTH+TOP-BAND)/2+10"], "s": [10, 8, 70], "col": "#e8e8e6"},
+    {"name": "door frame", "kind": "edges", "from": ["POST-4", -3, "FLOOR+PLINTH"], "to": ["W-POST+4", 1, "TOP-BAND"], "p": "DOOR", "col": "#1c1d1f", "shown": "door shut"},
+    {"name": "door handle", "c": ["W-POST-26", -7, "(FLOOR+PLINTH+TOP-BAND)/2+10"], "s": [10, 8, 70], "col": "#e8e8e6", "shown": "door shut"},
+    {"name": "door frame, open", "kind": "edges", "from": ["POST-8", "2*POST-W-11", "FLOOR+PLINTH"], "to": ["POST-4", -3, "TOP-BAND"], "p": "DOOR", "col": "#1c1d1f", "shown": "door open", "note": "hinged at the left (its handle is at the right): swung open to the front"},
+    {"name": "door handle, open", "c": ["POST-12", "2*POST-W+15", "(FLOOR+PLINTH+TOP-BAND)/2+10"], "s": [8, 10, 70], "col": "#e8e8e6", "shown": "door open"},
     {"name": "filter", "c": ["W*0.4", "D-WALL-14", "FLOOR+PLINTH+150"], "s": [120, 22, 150], "col": "#3a3b3e"},
     {"name": "filter fan", "kind": "disc", "c": ["W*0.4", "D-WALL-25.5", "FLOOR+PLINTH+165"], "r": 34, "t": 1, "axis": "y", "col": "#18191b"},
-    {"name": "lid", "kind": "edges", "from": [2, 2, "TOP"], "to": ["W-2", "D-2", "TOP+LID"], "p": 5, "col": "#1f2022", "bottom": false}
+    {"name": "lid", "kind": "edges", "from": [2, 2, "TOP"], "to": ["W-2", "D-2", "TOP+LID"], "p": 5, "col": "#1f2022", "bottom": false, "shown": "lid shut"},
+    {"name": "lid, open", "kind": "edges", "from": [2, "D-2", "TOP"], "to": ["W-2", "D-2+LID", "TOP+D-4"], "p": 5, "col": "#1f2022", "shown": "lid open", "note": "a guess: tipped up and back about its back edge"}
    ],
    "camera": {"corner": [-0.56, 0.66]}
   }

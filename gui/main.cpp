@@ -890,6 +890,14 @@ private:
         }
         for (qsizetype i = 0; i < filament.size(); i++) {
             if (i == 0)
+        if (p["doors"].isObject()) {    // door switches (the Creator 5 Pro's front door and top lid)
+            const QJsonObject d = p["doors"].toObject();
+            heading(tr("Doors"));
+            if (!d["door_open"].isNull())
+                doorAct = hand(tr("Front door open"), "door=open", "door=closed");
+            if (!d["lid_open"].isNull())
+                lidAct = hand(tr("Top lid open"), "lid=open", "lid=closed");
+        }
                 heading(tr("Filament"));
             QString n = filament.size() > 1 ? tr("Filament at switch %1 taken out").arg(i + 1) : tr("Filament taken out");
             filamentActs << hand(n, QStringLiteral("filament%1=out").arg(i), QStringLiteral("filament%1=in").arg(i));
@@ -1220,6 +1228,15 @@ private:
 
         {   // a gantry on four Z motors: its corners' heights, for the picture of the machine
             QVector<double> corners;
+        if (p["doors"].isObject()) {    // the door and the lid: their boxes, and the picture of the machine
+            const QJsonObject d = p["doors"].toObject();
+            const bool door = d["door_open"].toBool(), lid = d["lid_open"].toBool();
+            if (doorAct && doorAct->isChecked() != door)
+                doorAct->setChecked(door);
+            if (lidAct && lidAct->isChecked() != lid)
+                lidAct->setChecked(lid);
+            solid->setDoors(door, lid);
+        }
             for (const auto &v : p["gantry"].toArray())
                 corners.append(v.toDouble());
             if (corners.size() == 4)
@@ -1372,6 +1389,7 @@ private:
     static QString slowDownTip(const QString &why)
     {
         static const QList<QPair<QString, const char *>> explained = {
+    QAction *doorAct = nullptr, *lidAct = nullptr;     // the door switches (status "doors")
             {"keeping chips in sync", QT_TRANSLATE_NOOP("Tip", "keeping chips in sync: during homing and probing the printer's chips must answer each other within a deadline, so the emulator slows time until they do")},
             {"your computer is busy", QT_TRANSLATE_NOOP("Tip", "your computer is busy: one of the printer's chips fell behind the clock, so time is slowed for all of them until it has caught up")},
             {"printer's computer busy", QT_TRANSLATE_NOOP("Tip", "printer's computer busy: the processors of the printer's own computer are working flat out, so time is slowed to give its programs (Klipper) the time they would have on the real board")},

@@ -848,6 +848,20 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                               the build plate 1 mm thick - guesses", docks_json["heads"].as_array().map_or(0, Vec::len)));
         d.insert("docks".into(), docks_json);
     }
+    // Door switches ([gcode_button frontDoor] pin: !PE0, [gcode_button topDoor] pin: !eheaterboard:PC2 - the FlashForge
+    // Creator 5 Pro's front door and top lid, pressed while closed; OpenCreator's _OC_DOOR notifies when one opens during a
+    // print): a button whose name has "door" or "lid" in it; "top" or "lid" in the name: the lid. closed_low: the pin is low
+    // while it is closed (the configuration's "!"). The simulator's control door=open|closed, lid=open|closed.
+    let mut doors = serde_json::Map::new();
+    for (name, s) in cfg.iter() {
+        let Some(button) = name.strip_prefix("gcode_button ").map(str::to_ascii_lowercase) else { continue };
+        let Some(pin) = p.pin(s.get("pin")).filter(|_| button.contains("door") || button.contains("lid")) else { continue };
+        let which = if button.contains("top") || button.contains("lid") { "lid" } else { "door" };
+        doors.entry(which).or_insert(json!({"pin": pin, "closed_low": p.inverted(s.get("pin"))}));
+    }
+    if !doors.is_empty() {
+        d.insert("doors".into(), Value::Object(doors));
+    }
     if !coils.is_empty() {
         d.insert("coils".into(), Value::Array(coils));
     }
@@ -2219,3 +2233,27 @@ cut_pos_max:-10
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+    #[test]
+    fn the_creator5_pros_door_and_lid() {
+        let dir = std::env::temp_dir().join(format!("scribbler-cfg-doors-{}", std::process::id()));
+        let fw = dir.join("fw");
+        std::fs::create_dir_all(&fw).unwrap();
+        let mut hints = Hints::default();
+        for (chip, file, family) in [("mcu", "mainBoardGD.hex", "gd32h737"), ("eheaterboard", "heaterBoard.hex", "n32g455")] {
+            std::fs::write(fw.join(file), "").unwrap();
+            hints.chips.insert(chip.into(), (file.into(), family.into(), None));
+        }
+        let path = dir.join("printer.cfg");
+        // as OpenCreator's printer.base.cfg has them
+        let base = "[mcu]\nserial: /dev/ttyS2\n[mcu eheaterboard]\nserial: /dev/ttyS4\n[printer]\nkinematics: corexy\n\
+                    [gcode_button extruder_pos1]\npin: ^!eheaterboard:PC12\n";
+        std::fs::write(&path, format!("{base}[gcode_button topDoor]\npin: !eheaterboard:PC2\n[gcode_button frontDoor]\npin: !PE0\n")).unwrap();
+        let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!(d["doors"], json!({"lid": {"pin": "1:PC2", "closed_low": true}, "door": {"pin": "0:PE0", "closed_low": true}}));
+        // none: no key (other printers' descriptions unchanged)
+        std::fs::write(&path, base).unwrap();
+        let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!(d.get("doors"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
