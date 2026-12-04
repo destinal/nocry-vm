@@ -2408,6 +2408,9 @@ typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, 
     /* one on a hardware SPI bus of its chip (the Snapmaker U1's: "bus"; clk, mosi and miso NOPIN), and
        the tool head it sits in where each head has a dock ("head"; -1: on the carriage itself) */
     int bus, head;
+    /* the resonances of what it rides on, travelling in X and in Y, Hz ("hz"; given for the Creator 5 - a
+       guess; else accel_hz's) */
+    double hz[2];
 } AccelDesc;
 
 /* probes a person fitted (`scribbler attach`): probe_attached.c.inc */
@@ -2878,6 +2881,7 @@ typedef struct Accel {
     /* an LIS2DW's: */
     bool on;                        /* it measures into its queue */
     bool lost, fresh;               /* the queue ran over; a measurement nobody has fetched */
+    bool taking;                    /* the queue's oldest is being read out (in cur): it leaves at 0x2d */
     /* an LSM6DSO's queue: words of a tag and three numbers */
     struct {
         uint8_t tag;
@@ -2892,7 +2896,7 @@ typedef struct Accel {
     int arm_peak_pct;
     int64_t arm_since;
 } Accel;
-static const double accel_hz[2] = { 52, 43 };
+static const double accel_hz[2] = { 52, 43 };     /* unless the description says ("hz") */
 #define ACCEL_DAMPING   0.07
 #define ACCEL_LSB       (9806.65 * 0.0039)  /* an ADXL345's: mm/s^2 for one count */
 
@@ -2911,7 +2915,10 @@ static const double accel_hz[2] = { 52, 43 };
  *                      full the oldest is lost; bits 4-0 a fill level to flag
  *   0x2f FIFO_SAMPLES  bits 5-0 how many are queued (to 32), bit 6 some were lost, bit 7 the
  *                      fill level is reached
- * With the queue on, the output registers give its oldest measurement.
+ * With the queue on, the output registers give its oldest measurement, and an address that
+ * counts up goes from 0x2d back to 0x28 (ST's datasheet DS11811, 5.3): a transfer of 48 bytes
+ * from 0x28 takes eight measurements (Klipper's and Kalico's newer sensor_lis2dw.c read so;
+ * the Hi's older firmware one at a time).  A measurement leaves the queue with its last byte.
  * SPI as the ADXL345's but for the address byte: bit 7 read, seven bits of address.
  */
 #define LIS_WHO_AM_I        0x0f
@@ -4879,7 +4886,7 @@ static void accel_start(Accel *a)
     a->v[0] = a->v[1] = 0;
     a->knock[0] = a->knock[1] = 0;
     a->head = a->count = 0;
-    a->lost = false;
+    a->lost = a->taking = false;
     a->due[0] = a->due[1] = 0;
     timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + accel_period(a));
 }
@@ -4957,7 +4964,7 @@ static void accel_sample(void *opaque)
         return;
     }
     for (i = 0; i < 2; i++) {
-        double w = 2 * M_PI * accel_hz[i];
+        double w = 2 * M_PI * (a->d->hz[i] > 0 ? a->d->hz[i] : accel_hz[i]);
 
         if (!a->d->feels[i]) {
             continue;
@@ -4998,6 +5005,7 @@ static void accel_sample(void *opaque)
         a->head = (a->head + 1) % ACCEL_FIFO;
         a->count--;
         a->lost = true;
+        a->taking = false;                      /* (an LIS2DW's oldest, being read out, is the one lost) */
         if (++a->unread * dt > 1) {
             accel_slow(a, false, "nobody reads");
         }
@@ -5529,7 +5537,7 @@ static void lis2dw_reset(Accel *a)
     timer_del(a->timer);
     memset(a->reg, 0, sizeof(a->reg));
     a->reg[LIS_CTRL2] = 0x04;
-    a->on = a->lost = a->fresh = false;
+    a->on = a->lost = a->fresh = a->taking = false;
     a->head = a->count = 0;
     accel_counts(a, rest, a->cur);
     accel_slow(a, false, "reset");
@@ -5554,7 +5562,7 @@ static void lis2dw_run(Accel *a)
         a->on = false;
         timer_del(a->timer);
         a->head = a->count = 0;
-        a->lost = a->fresh = false;
+        a->lost = a->fresh = a->taking = false;
         accel_counts(a, rest, a->cur);
         accel_slow(a, false, "stopped");
     }
@@ -5571,21 +5579,27 @@ static uint8_t lis2dw_reg_read(Accel *a, int addr)
         return a->fresh;
     case LIS_OUT:
         /*
-         * The oldest measurement in the queue, which is taken from it with the first byte
-         * (as the ADXL345's here; the real chip moves on after the last).  From an empty
-         * queue: the last one again.  (The chip's firmware fetches one every time it
-         * looks, then asks how many are left.)
+         * The oldest measurement in the queue, which leaves it with its last byte (0x2d), as
+         * on the real chip - a read of 0x28 made ready after the last byte of a transfer
+         * that is then ended takes nothing.  From an empty queue: the last one again.  (The
+         * Hi's firmware fetches one every time it looks, then asks how many are left.)
          */
-        if (a->count) {
+        a->taking = a->count > 0;
+        if (a->taking) {
+            memcpy(a->cur, a->fifo[a->head], sizeof(a->cur));
+        }
+        return a->cur[0];
+    case LIS_OUT + 5:
+        if (a->taking) {
+            a->taking = false;
             a->unread = 0;
             a->fresh = a->lost = false;
             accel_slow(a, true, "measuring");
-            memcpy(a->cur, a->fifo[a->head], sizeof(a->cur));
             a->head = (a->head + 1) % ACCEL_FIFO;
             a->count--;
         }
         /* fall through */
-    case LIS_OUT + 1 ... LIS_OUT + 5:
+    case LIS_OUT + 1 ... LIS_OUT + 4:
         return a->cur[(addr - LIS_OUT) / 2] >> (addr & 1 ? 8 : 0);
     case LIS_FIFO_SAMPLES:
         return a->count | a->lost << 6 | (fth && a->count >= fth) << 7;
@@ -5818,6 +5832,9 @@ static void accel_byte(Accel *a)
         }
         if (a->multi) {
             a->addr = (a->addr + 1) & top;
+            if (d->lis2dw && a->addr == LIS_OUT + 6 && a->reg[LIS_FIFO_CTRL] >> 5) {
+                a->addr = LIS_OUT;              /* with the queue on: back to the next measurement's x */
+            }
         }
     }
     a->out = a->read ? accel_reg_read(a, a->addr) : 0;
@@ -5847,6 +5864,7 @@ static bool accel_pin(Accel *a, int pin, int level)
         a->selected = level == 0;
         a->nbit = a->nbyte = 0;
         a->out = 0;
+        a->taking = false;                      /* (a measurement made ready to be read and not read out stays) */
     } else if (pin == d->clk) {
         bool clk = level != 0;
 
@@ -8105,6 +8123,9 @@ static void desc_accel(const QDict *o, AccelDesc *a)
     a->feels[1] = strchr(feels, 'y');
     a->bus = desc_num(o, "bus", -1);
     a->head = desc_num(o, "head", -1);
+    for (i = 0; i < 2; i++) {
+        a->hz[i] = desc_item(qdict_get_qlist(o, "hz"), i, 0);
+    }
 }
 
 static const BoardDesc *desc_load(const char *path)
