@@ -591,11 +591,13 @@ static void n32_uart_send(N32Uart *u, uint8_t b)
         return;
     }
     u->sr |= US_TXE | US_TC;
-    if (u->cr3 & (1 << 3)) {
-        n32_uart_got(u, b);                     /* one wire: the chip hears itself */
-    }
+    /* the board first: a datagram's sync byte empties the receiver there (board_uart_out()),
+     * and the byte's own echo must come after that, not be thrown away with what was waiting */
     if (s->uart_out) {
         s->uart_out(s->board, u->number, b);
+    }
+    if (u->cr3 & (1 << 3)) {
+        n32_uart_got(u, b);                     /* one wire: the chip hears itself */
     }
     n32_uart_irq(u);
 }
