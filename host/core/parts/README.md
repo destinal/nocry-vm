@@ -111,7 +111,7 @@ as it is.)
 | `toolheads` | `[{"id", "heater", "offset": [x, y, z]}]`: the hot ends by coordinates (informative in phase 1; the U1's from its docks) | |
 | `units` | filament units from the settings: `{"setting", "value", "part"}` | |
 | `attachments` | from machine.json: `{"kind": "adapter" \| "unit" \| "probe" \| "camera", "record": as kept, "pins": [references], "mount", "pose"}` | |
-| `firmware_config` | `{"printer.cfg": "manual", "hardware_from": "config" \| "stock"}` (phase 3: "ask", design 2.5) | required |
+| `firmware_config` | `{"printer.cfg": "manual", "hardware_from": "config" \| "stock"}`; `removed_sections`: printer.cfg sections of stock parts taken out with `hw ID remove` (commented out when printer.cfg is updated, back when the part is) | required |
 | `sim_settings`, `heat` | the simulator settings (fast_heat, heat_scale) and what `prepare` made of them | |
 | `notes` | what cfg.rs guessed (printer.json's `guesses`; `notes_in_description`: true where printer.json had them) | |
 | `sim_order` | printer.json's keys in its own order, only where compile would not make that order by itself | |
@@ -130,6 +130,7 @@ as it is.)
 | `stage` | `kit` (the fitted mods', hardware_mods.rs), `start` (`prepare`'s from the settings), `run` (the run's attached probes); config (cfg.rs's) when absent | |
 | `empty`, `whole` | an empty list of printer.json kept as such; a value that is not an object | |
 | `sim` | **what the simulator reads today**, its fields in printer.json's order, with the wiring as references (below). Phase 2 replaces it with the part's own parameters | required |
+| `klipper` | a part added with `hw ID add`: its printer.cfg section (`"section": "heater_generic dryer"`, also the part's id) and the keys that are not pins (`sensor_type`, `min_temp`, `max_temp`, `control`, `tachometer_ppr` ...); its pins come from `sim` | |
 
 **References.** A pin is `"chip:PIN"` - the chip by its id, the pin as the chip names it
 (`"mcu:PA5"`, `"nozzle:PB7"`) - or `"chip:LABEL"` / `"chip:CONNECTOR.signal"` by the board's
@@ -160,3 +161,28 @@ has not, an analogue input on a pin without one, a reference to a chip not fitte
 is not there, a simulated chip of a family with no simulated engine, a machine file that does not
 compile. Warnings: a pin used by two parts (often on purpose: a test trace, a stall line), a part
 of the wrong kind, a chip not the board's. Info: a key kept as it is, a board without a part.
+
+### Changing it (`scribbler hw ID add|remove|set`, the window's Hardware page)
+
+`hw ID templates` lists what can be added: `temperature_sensor` (a 100k thermistor that feels the
+room), `heater_generic` (a heater and its thermistor, "body" or "chamber"), `fan_generic` (a fan,
+with a speed signal if its pin is given) - the parts the simulator wires with its tables as they
+are. Pins are given as printer.cfg writes them (`nozzle_mcu:PC0`, `!PA8`) and refused when the
+chip lacks them, when they are not analogue inputs where one is needed, when a part is on them, or
+when printer.cfg (the files it includes) or the chip's firmware uses them. The part's `sim` is what
+cfg.rs makes of the same section, so the printer.cfg written for it reads back to the same machine.
+`hw ID remove PART` takes a part out (a stock part's section is noted in `removed_sections`; the
+machine's motors and its hot end's and bed's heaters are not taken out); `hw ID set PART key=value`
+moves a pin or changes a figure. A change switches the printer to its machine file
+(`machine_file=on`); the simulated hardware changes at its next start.
+
+**printer.cfg** (design 2.5; `src/hw/klipper.rs`, `src/hw/config.rs`): after a change, what updating
+printer.cfg would do is shown and asked. Everything understood is updated: the sections of added
+parts in a block of their own (`# >>> scribbler hardware` ... `# <<< scribbler hardware`, ahead of
+SAVE_CONFIG), the pins of the stock parts this program knows the sections of (steppers and their
+drivers, `[extruder]`'s and `[heater_bed]`'s heater and thermistor, further heaters, thermistors
+that feel the room, `[bltouch]`, `[adxl345]`) in place with their modifiers, the sections of parts
+taken out commented out (`#scribbler:hw:`); the rest is listed as left. The old files are backed up
+beside them (`printer.cfg.hw-YYYYMMDD_HHMMSS`, not a .cfg) and in the printer's folder
+(`hw-backups/STAMP/`), then written through adb while the printer is on, into its storage while
+it is off; where neither can be done, why. `hw ID backups`, `hw ID restore-config [STAMP]`.

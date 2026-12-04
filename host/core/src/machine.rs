@@ -401,7 +401,7 @@ impl Machine {
         (files, own)
     }
 
-    fn write_config(&self, name: &str, text: &str) -> Result<()> {
+    pub(crate) fn write_config(&self, name: &str, text: &str) -> Result<()> {
         if let Some((volume, dir)) = self.config_volume() {
             // a UBIFS volume (NAND): written anew, with what its journal holds
             return crate::nand::write_files(&self.image(), &volume, &[(format!("{dir}/{name}"), text.as_bytes().to_vec(), 0o644)]);

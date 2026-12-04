@@ -1567,7 +1567,7 @@ fn c5_sense(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<String>) 
 /// Klipper's own thermistors (klippy/extras/temperature_sensors.cfg, as Creality's printers have
 /// it): three (degrees, ohms) points, or one point and a beta (the third figure; the rest 0).
 /// ("Generic 3950" is three points, not the beta 3950 its name suggests: that is "NTC 100K beta 3950".)
-const KLIPPER_THERMISTORS: &[(&str, [f64; 6])] = &[
+pub(crate) const KLIPPER_THERMISTORS: &[(&str, [f64; 6])] = &[
     ("EPCOS 100K B57560G104F", [25.0, 100000.0, 150.0, 1641.9, 250.0, 226.15]),
     ("ATC Semitec 104GT-2", [20.0, 126800.0, 150.0, 1360.0, 300.0, 80.65]),
     ("ATC Semitec 104NT-4-R025H42G", [25.0, 100000.0, 160.0, 1074.0, 300.0, 82.78]),

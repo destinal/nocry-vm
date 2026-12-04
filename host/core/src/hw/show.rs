@@ -130,3 +130,61 @@ pub fn tree(hw: &Value) -> Vec<String> {
     out.push(format!("  firmware config: {}", hw["firmware_config"]));
     out
 }
+
+/// A pin's functions, from its chip family's peripherals and analogue inputs: "USART0 TX",
+/// "ADC IN15" (the design: pins are named by the chip, shown with what they can do).
+pub fn functions(family: &str, pin: &str) -> Vec<String> {
+    let Some(c) = super::library::chip(family) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (periph, signals) in c["peripherals"].as_object().into_iter().flatten() {
+        for (signal, pins) in signals.as_object().into_iter().flatten() {
+            if pins.as_array().is_some_and(|l| l.iter().any(|p| p == pin)) {
+                out.push(format!("{} {}", periph.to_uppercase(), signal.to_uppercase()));
+            }
+        }
+    }
+    if let Some(ch) = super::library::adc_channel(family, pin) {
+        out.push(format!("ADC IN{ch}"));
+    }
+    out
+}
+
+/// Each fitted chip's pins with their functions and the parts on them (the window's pin table,
+/// `scribbler hw ID pins`): `[{"chip", "family", "board", "pins": [{"pin", "function", "parts": [id]}]}]`.
+/// Ports A to C of a port-named chip (the packages these boards have), and any other pin a part is on.
+pub fn pin_table(hw: &Value) -> Vec<Value> {
+    let used = super::edit::pins_in_use(hw);
+    let mut out = Vec::new();
+    for b in hw["boards"].as_array().into_iter().flatten() {
+        for c in b["chips"].as_array().into_iter().flatten() {
+            if c["run"] == "absent" || c["core"] == true {
+                continue;
+            }
+            let (cid, fam) = (c["id"].as_str().unwrap_or(""), c["family"].as_str().unwrap_or(""));
+            let Some(f) = super::library::chip(fam) else { continue };
+            let mut pins: Vec<String> = match f["pins"].as_array() {
+                Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                None => {
+                    let ports: Vec<char> = if fam.starts_with("gd32e23") { vec!['A', 'B'] } else { vec!['A', 'B', 'C'] };
+                    let per = f["pins_per_port"].as_u64().unwrap_or(16);
+                    ports.iter().flat_map(|p| (0..per).map(move |n| format!("P{p}{n}"))).filter(|p| super::library::chip_has_pin(fam, p)).collect()
+                }
+            };
+            for (r, _) in &used {
+                if let Some((ch, p)) = split_ref(r) {
+                    if ch == cid && !pins.iter().any(|x| x == p) {
+                        pins.push(p.to_string());
+                    }
+                }
+            }
+            let rows: Vec<Value> = pins.iter().map(|p| {
+                let r = format!("{cid}:{p}");
+                let mut on: Vec<&str> = used.iter().filter(|(x, _)| *x == r).map(|(_, id)| id.as_str()).collect();
+                on.dedup();
+                serde_json::json!({"pin": p, "function": functions(fam, p).join(", "), "parts": on})
+            }).collect();
+            out.push(serde_json::json!({"chip": cid, "family": fam, "board": b["part"], "pins": rows}));
+        }
+    }
+    out
+}

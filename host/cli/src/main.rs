@@ -13,6 +13,7 @@ mod tweaks;
 mod usb;
 mod attach;
 mod can;
+mod hw;
 
 const USAGE: &str = "usage: scribbler <command>
   list                               the printers
@@ -373,13 +374,28 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      a chip without firmware of its own runs another's (as the Hi's does);
                                      --machine-file OUT: also the machine file made of it (SCRIBBLER_MACHINE_FILE=1:
                                      the description printed is the one made back from that machine file)
-  hw ID [check|json|topology]        the printer's hardware as parts (its machine file, hardware.json): boards, chips,
+  hw ID [check|json|topology|pins]   the printer's hardware as parts (its machine file, hardware.json): boards, chips,
                                      links and the parts on each chip's pins, as a tree; check: validated against the
                                      parts library (errors, warnings, info; exit 1 on an error); json: the file;
-                                     topology: the emulators it makes. Read only. A printer made before machine files
+                                     topology: the emulators it makes; pins: each chip's pins, what they can do (USART0
+                                     TX, ADC IN15) and the parts on them. A printer made before machine files
                                      shows one made from its printer.json (not saved). At a start printer.json is made
                                      from the machine file instead of printer.cfg with SCRIBBLER_MACHINE_FILE=1 or
                                      `set ID machine_file=on` (otherwise as before)
+  hw ID templates | add TEMPLATE key=value ... | remove PART | set PART key=value ... [--config yes|no]
+                                     change the hardware: add a part (templates: temperature_sensor, heater_generic,
+                                     fan_generic; pins as printer.cfg writes them, e.g. `hw ID add heater_generic
+                                     name=dryer heater_pin=nozzle_mcu:PB9 sensor_pin=nozzle_mcu:PC0`), take one out, change
+                                     a pin or figure. The printer then follows its machine file (machine_file=on); the
+                                     simulated hardware changes at its next start. Then printer.cfg: what it would change
+                                     is shown and asked (--config yes|no answers): everything this program understands is
+                                     updated - sections of added parts in a block of their own, pins of the stock parts in
+                                     place, sections of parts taken out commented out - and the rest listed as left. The old
+                                     files are backed up beside them (printer.cfg.hw-STAMP) and in the printer's folder
+                                     (hw-backups/). Written through adb while the printer is on, into its storage while off
+  hw ID config [apply] | backups | restore-config [BACKUP]
+                                     printer.cfg against the machine file: what would change (apply: write it); the
+                                     backups made; put the newest (or that) backup back
   parts [chips|boards|devices|KIND] [ID]
                                      the parts library: chip families, boards, devices (KIND: driver, accel, probe ...);
                                      with an ID, that part's file
@@ -624,36 +640,7 @@ fn go(args: &[String]) -> Result<()> {
             }
             show(&d);
         }
-        "hw" => {
-            use scribbler_core::hw;
-            let m = id()?;
-            let (file, own) = hw::of_printer(&m)?;
-            match args.get(2).map(String::as_str) {
-                None => {
-                    if !own {
-                        println!("(no machine file yet: this one is made from the printer's printer.json, not saved)");
-                    }
-                    for l in hw::show::tree(&file) {
-                        println!("{l}");
-                    }
-                }
-                Some("check") => {
-                    let issues = hw::check::check(&file);
-                    for i in &issues {
-                        println!("{:7} {}: {}", i.level, i.at, i.what);
-                    }
-                    let errors = issues.iter().filter(|i| i.level == "error").count();
-                    println!("{} error(s), {} warning(s){}", errors, issues.iter().filter(|i| i.level == "warning").count(),
-                             if own { "" } else { " (a machine file made from printer.json, not the printer's own)" });
-                    if errors > 0 {
-                        std::process::exit(1);
-                    }
-                }
-                Some("json") => show(&file),
-                Some("topology") => show(&hw::compile::topology(&file)?),
-                Some(other) => bail!("hw ID [check|json|topology]: not \"{other}\""),
-            }
-        }
+        "hw" => hw::run(&mut id()?, &args[2.min(args.len())..])?,
         "parts" => {
             use scribbler_core::hw::library;
             let kind = args.get(1).map(String::as_str).unwrap_or("");

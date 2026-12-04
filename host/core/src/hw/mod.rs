@@ -17,6 +17,11 @@
 //!   the switch is on (`SCRIBBLER_MACHINE_FILE=1`, or the setting machine_file=on); the old path
 //!   stays the default. A printer made from now on gets its machine file at creation.
 //!
+//! After phase 1 (2026-12-04): the machine file drives the printer - `edit` adds, takes out and
+//! changes parts (`scribbler hw ID add|remove|set`), `klipper` says them in printer.cfg (everything
+//! understood updated, the rest listed), `config` asks, backs up and writes it through adb or into
+//! the switched-off printer's storage (design 2.5).
+//!
 //! The simulator's tables (BoardDesc, World in printer_boards.c) are not changed here: each part
 //! keeps, under "sim", the fields the simulator reads today - with pins written as "chip:PIN"
 //! (the chip by its name in the printer, the pin as the chip names it, or a label of its board's
@@ -26,7 +31,10 @@
 
 pub mod check;
 pub mod compile;
+pub mod config;
+pub mod edit;
 pub mod import;
+pub mod klipper;
 pub mod library;
 pub mod show;
 
