@@ -2710,7 +2710,7 @@ index 53b9c83..3365525 100644
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..d2851ab 100644
+index 9919b46..35d923f 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -2885,7 +2885,7 @@ index 9919b46..d2851ab 100644
          timers_state.cpu_ticks_enabled = 1;
      }
      seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-@@ -266,9 +394,186 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
+@@ -266,9 +394,224 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
  
  TimersState timers_state;
  
@@ -2951,12 +2951,38 @@ index 9919b46..d2851ab 100644
 + * 20 % in the next, the smoothed figure stayed under 93 %, the factor had run down to 1 - and
 + * the first homings of a series failed with the board silent for over 100 ms of the host's
 + * time, more than the deadline's own guard can stretch.
++ *   Busy is what slowing can help: a processor that is not halted counts in full only while the
++ * emulator gets at least half a core of the host's for each processor not halted (its own CPU
++ * time, process_cpu_ns(), over the same 10 ms); with less, by that share.  Processors
++ * that wait for the host - not run, or queued behind the main loop's lock whose holder is not
++ * run - have no work that a slower clock takes away: until 2026-12-04 they read "busy", and on a
++ * host loaded by other work (load 25-37) a K1C's board read 1000 per mille at 20 with its two
++ * processors given 11-17 % of a core, and stayed at 20 (so did the Creator 5 with the host
++ * only moderately busy).  A board that computes gets its share of the host and is slowed as
++ * before; one starved of the host is left to lag's and the deadlines' watches (printer_boards.c).
 + */
 +#define WATCH_TICK_US       1000
 +#define WATCH_WINDOW_NS     (10 * SCALE_MS)
 +#define WATCH_NCPU          8
 +#define WATCH_HIGH          930         /* per mille, smoothed: slower above */
 +#define WATCH_LOW           800         /* ... faster below */
++
++/* this emulator's own CPU time, ns (all its threads); -1: not to be had */
++static int64_t process_cpu_ns(void)
++{
++#ifdef _WIN32
++    FILETIME made, ended, sys, user;
++
++    if (!GetProcessTimes(GetCurrentProcess(), &made, &ended, &sys, &user)) {
++        return -1;
++    }
++    return ((int64_t)sys.dwHighDateTime << 32 | sys.dwLowDateTime) * 100 + ((int64_t)user.dwHighDateTime << 32 | user.dwLowDateTime) * 100;
++#else
++    struct timespec ts;
++
++    return clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) ? -1 : ts.tv_sec * 1000000000LL + ts.tv_nsec;
++#endif
++}
 +
 +/* the next factor the board asks for, per cent (0: none), from the last one and how busy it was (per mille, smoothed) */
 +static int board_want_pct(int pct, int busy, int max_pct, bool armed)
@@ -2974,6 +3000,7 @@ index 9919b46..d2851ab 100644
 +{
 +    int64_t start, now;
 +    int samples = 0, run[WATCH_NCPU] = { 0 }, smooth = 0, pct = 0;
++    int64_t used = process_cpu_ns();
 +    const char *lim = scribbler_getenv("LAG_SLOW");
 +    int max_pct = lim && atof(lim) >= 1 ? atof(lim) * 100 + 0.5 : 2000;
 +    CPUState *cpu;
@@ -3001,7 +3028,7 @@ index 9919b46..d2851ab 100644
 +        }
 +        now = get_clock();
 +        if (now - start >= WATCH_WINDOW_NS) {
-+            int i, n = 0, most = 0, sum = 0;
++            int i, n = 0, most = 0, sum = 0, busy;
 +
 +            WITH_RCU_READ_LOCK_GUARD() {
 +                CPU_FOREACH(cpu) {
@@ -3015,12 +3042,23 @@ index 9919b46..d2851ab 100644
 +                sum += pm;
 +                run[i] = 0;
 +            }
++            busy = most;
++            if (used >= 0) {
++                /* the host's CPU it got (per mille of a core) against what its processors not halted would take running */
++                int64_t u = process_cpu_ns();
++                int cpu_pm = MAX(0, (int)((u - used) * 1000 / MAX(now - start, 1)));
++
++                used = u;
++                if (cpu_pm * 2 < sum) {
++                    busy = busy * cpu_pm * 2 / sum;
++                }
++            }
 +            qatomic_set(&slow_share->board_busy, most);
 +            qatomic_set(&slow_share->board_mean, n ? sum / n : 0);
 +            qatomic_set(&slow_share->board_seq, slow_share->board_seq + 1);
-+            smooth += (most - smooth) / 10;     /* about 100 ms */
++            smooth += (busy - smooth) / 10;     /* about 100 ms */
 +            if (qatomic_read(&slow_share->armed)) {
-+                pct = board_want_pct(pct, MAX(smooth, most), max_pct, true);
++                pct = board_want_pct(pct, MAX(smooth, busy), max_pct, true);
 +            } else {
 +                pct = qatomic_read(&slow_share->klipper) ? board_want_pct(pct, smooth, max_pct, false) : 0;
 +            }
