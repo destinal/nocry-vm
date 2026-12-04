@@ -6,6 +6,8 @@
 //!
 //! - `emulator`: our own code, from the printer's next start (fast_heat, heat_scale: machine.rs
 //!   `check_heat_setting`, the description's "heat");
+//! - `image`: written into the printer's storage while it is off (skip_setup: the first-start
+//!   pages and calibration as done, `first_start`; also a choice of the New printer dialog);
 //! - `live`: Klipper's own commands over Moonraker while the printer runs (SimpleAF's heat soak,
 //!   SET_PIN; storing a flat bed mesh, BED_MESH_PROFILE SAVE + SAVE_CONFIG). A live setting is
 //!   applied when it is changed and again each time Klipper becomes ready (`keep_applied`, run
@@ -48,7 +50,27 @@ fn presets() -> &'static Value {
 
 /// A setting of a tweak that machine.rs has no rule of its own for (the live ones).
 pub fn is_setting(key: &str) -> bool {
-    by_id(key).is_some_and(|t| t["layer"] != "emulator")
+    by_id(key).is_some_and(|t| t["layer"] == "live")
+}
+
+/// The tweak is for this model: the models it names ("applies": {"models"}), else all.
+fn for_model(t: &Value, model: &Value) -> bool {
+    match t["applies"]["models"].as_array() {
+        Some(ids) => {
+            let id = model["line_of"].as_str().or(model["id"].as_str()).unwrap_or("");
+            ids.iter().any(|m| m == id || *m == model["id"])
+        }
+        None => true,
+    }
+}
+
+/// The tweaks that are on, away from their defaults (each less faithful than the printer, or a
+/// speed-up): [{"id", "label", "value"}] - for the printer's window to show while they are.
+pub fn active(settings: &Value) -> Value {
+    json!(all().iter().filter(|t| !settings[t["id"].as_str().unwrap_or("")].is_null()).filter_map(|t| {
+        let v = value_in(t, settings);
+        (!same_value(t, &v, &t["value"]["default"])).then(|| json!({"id": t["id"], "label": t["label"], "value": say_value(t, &v)}))
+    }).collect::<Vec<_>>())
 }
 
 fn switch(v: &Value) -> Option<&'static str> {
@@ -196,7 +218,8 @@ pub fn set_dial(m: &mut Machine, dial: &str, preset: &str) -> Result<Vec<String>
 /// hardware: ...}), the dials for `settings` ("dials") and the note on the controller chips.
 pub fn model_view(model: &Value, settings: &Value) -> Value {
     let mut list = Vec::new();
-    for t in all() {
+    // (a tweak chosen when the printer is made has its own place in the dialog: skip_setup)
+    for t in all().iter().filter(|t| t["create"] != true && for_model(t, model)) {
         list.push(json!({"key": t["id"], "label": t["label"], "dial": "print", "value": t["value"], "advanced": t["advanced"].as_bool().unwrap_or(false),
                          "layer": t["layer"], "firmware": t["applies"]["firmware"], "description": t["description"], "warning": t["warning"],
                          "needs_agent": t["needs_agent"], "current": value_in(t, settings)}));
@@ -399,8 +422,9 @@ pub fn list(m: &Machine) -> Value {
     let run_heat = if running { read_json(&m.run_dir().join("printer.json"))["heat"].clone() } else { Value::Null };
     let restart = restart_state(m, &l);
     let mut out = Vec::new();
+    let model = m.model();
     for t in all() {
-        if !for_firmware(t, fw) {
+        if !for_firmware(t, fw) || !for_model(t, &model) {
             continue;
         }
         let id = t["id"].as_str().unwrap_or("");
@@ -427,6 +451,15 @@ pub fn list(m: &Machine) -> Value {
                     "real; a change takes effect at the next start".to_string()
                 });
                 e["pending"] = json!(running && (now - wanted).abs() > 1e-9);
+            }
+            Some("image") => {
+                // written into the printer's storage while it is off (`first_start`)
+                let done = m.meta["first_start"]["written"].as_array().map(Vec::len).unwrap_or(0) > 0;
+                e["state"] = json!(if saved == "on" && done { "on: its first start was written as done".to_string() } else { format!("{}", say_value(t, &saved)) });
+                if running {
+                    e["enabled"] = json!(false);
+                    e["why_not"] = json!("The printer is on: this is written into its storage, so only while it is off.");
+                }
             }
             _ => {
                 let object = t["read"]["object"].as_str().unwrap_or("");
@@ -498,6 +531,11 @@ pub fn set(m: &mut Machine, id: &str, value: &Value) -> Result<Value> {
     let mut applied = false;
     match t["layer"].as_str() {
         Some("emulator") => notes.push(if m.running() { "takes effect at the printer's next start" } else { "from the next start" }.to_string()),
+        Some("image") => {
+            let lines: Vec<String> = m.meta["first_start"]["written"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            notes.push(if lines.is_empty() { "removed from the printer's storage: the next start shows its first-start pages".to_string() }
+                       else { format!("written into the printer's storage, from the next start: {}", lines.join("; ")) });
+        }
         _ => {
             if let Some(why) = t["needs_agent"].as_str() {
                 notes.push(format!("saved; {why}"));
@@ -694,7 +732,7 @@ mod tests {
         for t in all() {
             let id = t["id"].as_str().unwrap();
             assert!(t["label"].is_string() && t["description"].is_string(), "{id}");
-            assert!(matches!(t["layer"].as_str(), Some("emulator" | "live")), "{id}");
+            assert!(matches!(t["layer"].as_str(), Some("emulator" | "live" | "image")), "{id}");
             assert!(matches!(t["after"].as_str(), Some("nothing" | "next-start" | "klipper-restart")), "{id}");
             assert!(t["applies"]["firmware"].is_array() && t["value"]["kind"].is_string() && t["read"].is_object(), "{id}");
             assert!(t["apply"].is_object() || t["needs_agent"].is_string(), "{id}");

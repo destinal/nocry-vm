@@ -1,5 +1,5 @@
 {
-  "about": "The tweaks engine's catalogue (tweaks.rs): settings a user changes in the printer window's Tweaks tab, with `scribbler tweak ID NAME=VALUE` or `scribbler set`, saved per printer (machine.json's settings, kept across restarts and snapshots). Layers: emulator (our own code, from the printer's next start), live (Klipper's own commands over Moonraker while the printer runs), agent (a small program on the printer that edits its files the firmware's own way: step 2, not built). Each tweak says which firmware it applies to (stock, simpleaf - SimpleAF with Kalico, found by asking Klipper for SimpleAF's macros, else by its files in printer_data/config), its value, how its state is read, how it is applied and undone, and what it needs afterwards (nothing, next-start, klipper-restart).",
+  "about": "The tweaks engine's catalogue (tweaks.rs): settings a user changes in the printer window's Tweaks tab, with `scribbler tweak ID NAME=VALUE` or `scribbler set`, saved per printer (machine.json's settings, kept across restarts and snapshots). Layers: emulator (our own code, from the printer's next start), image (written into the printer's storage while it is off: skip_setup, first_start.rs), live (Klipper's own commands over Moonraker while the printer runs), agent (a small program on the printer that edits its files the firmware's own way: step 2, not built). Each tweak says which firmware it applies to (stock, simpleaf - SimpleAF with Kalico, found by asking Klipper for SimpleAF's macros, else by its files in printer_data/config), its value, how its state is read, how it is applied and undone, and what it needs afterwards (nothing, next-start, klipper-restart).",
   "tweaks": [
     {
       "id": "fast_heat",
@@ -59,6 +59,21 @@
       "needs_agent": "Using the profile at every print start needs the printer agent (step 2): SimpleAF's START_PRINT loads a profile only when the slicer's start line says BED_MESH_PROFILE=flat, and no Klipper command changes that while it runs. Until then: scribbler run-test ID FILE --start \"START_PRINT ... BED_MESH_PROFILE=flat\".",
       "undo": {"gcode": "BED_MESH_PROFILE REMOVE=flat", "after": "klipper-restart"},
       "after": "klipper-restart",
+      "speedup": true
+    },
+    {
+      "id": "skip_setup",
+      "label": "Skip the first-start pages and calibration",
+      "description": "The printer starts at its home screen, ready, instead of with its first-start pages and device calibration: what they leave in its storage when they end is written there while it is off (the screen's state, and the calibration results that calibration measures on this simulated printer: nozzle offsets, a flat bed mesh, vibration compensation). Off again: removed, as the printer's own factory reset removes them.",
+      "warning": "Less faithful than the printer: a new printer asks for both. Leave it off to test the first start, the guide or the calibrations.",
+      "layer": "image",
+      "applies": {"firmware": ["stock"], "models": ["snapmaker-u1"]},
+      "value": {"kind": "switch", "default": "off"},
+      "read": {"setting": "skip_setup"},
+      "apply": {"setting": "skip_setup"},
+      "undo": {"setting": "skip_setup", "value": "off"},
+      "after": "next-start",
+      "create": true,
       "speedup": true
     }
   ],

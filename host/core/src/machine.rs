@@ -63,6 +63,8 @@ pub fn models_listed() -> Value {
         m["boot_loaders"] = json!(firmware::boot_loaders(m));
         // the window's "Developer access" for it (`developer::access`)
         m["developer"] = crate::developer::access(m);
+        // the window's "Skip the first-start pages and calibration" for it (`first_start`)
+        m["skip_setup"] = crate::first_start::offer(m);
     }
     // A printer with several firmware lines (each a model of its own here, as its files and
     // settings differ): every model of it lists them all, the printer's first line first.
@@ -302,7 +304,7 @@ impl Machine {
     /// in its place first (`disk::Fs::settle`: a printer here is switched off, never shut down,
     /// and its Linux would replay the journal over what is written now - seen on a K1 Max and
     /// the Hi).
-    fn may_write(&self, fs: &disk::Fs) -> Result<()> {
+    pub(crate) fn may_write(&self, fs: &disk::Fs) -> Result<()> {
         if self.running() {
             bail!("The printer is on: its storage is changed from outside only while it is off.");
         }
@@ -866,6 +868,11 @@ impl Machine {
                            "disk_bytes": disk_usage(&self.image())});
         // the controller chips, each simulated or emulated (`simchips`)
         s["chips"] = crate::simchips::status(self);
+        // the tweaks that make it less faithful than the printer, on now: for the window to show (`tweaks::active`)
+        s["tweaks_on"] = crate::tweaks::active(&self.meta["settings"]);
+        if self.meta["first_start"].is_object() {
+            s["first_start"] = self.meta["first_start"].clone();
+        }
         // USB sticks plugged in by the user (`usb`), and this computer's devices given to the printer (`usbhost`)
         if ["sticks", "pc"].iter().any(|k| self.meta["usb"][*k].as_array().is_some_and(|s| !s.is_empty())) {
             s["usb"] = crate::usb::list(self);
@@ -1132,6 +1139,23 @@ impl Machine {
                 // a dial of the create dialog (print=accurate|balanced|fast, hardware=emulated|mixed|simulated): its settings
                 for note in crate::tweaks::set_dial(self, dial, &preset)? {
                     eprintln!("{note}");
+                }
+            } else if k == crate::first_start::KEY {
+                // the first-start pages and calibration skipped: written into the printer's storage now (`first_start`)
+                let on = !v.is_null() && crate::first_start::check(v)?;
+                let was = self.meta["settings"][k] == "on";
+                if on || was {
+                    let written = crate::first_start::apply(self, on)?;
+                    if on {
+                        self.meta["first_start"] = json!({"skipped": now(), "written": written});
+                    } else {
+                        self.meta.as_object_mut().unwrap().remove("first_start");
+                    }
+                }
+                if on {
+                    self.meta["settings"][k] = json!("on");
+                } else {
+                    self.meta["settings"].as_object_mut().unwrap().remove(k);
                 }
             } else if v.is_null() {
                 self.meta["settings"].as_object_mut().unwrap().remove(k);
@@ -1794,9 +1818,14 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
     }
     for k in options.as_object().into_iter().flatten().map(|(k, _)| k) {
-        if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "boot" | "chips") {
-            bail!("unknown option \"{k}\" (shell=on, adb=on|FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot, chips=DIR)");
+        if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "boot" | "chips" | crate::first_start::KEY) {
+            bail!("unknown option \"{k}\" (shell=on, adb=on|FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot, chips=DIR, skip_setup=on)");
         }
+    }
+    // the first-start pages and calibration skipped (`first_start`): said now, before minutes of making an image
+    let skip_setup = !options[crate::first_start::KEY].is_null() && crate::first_start::check(&options[crate::first_start::KEY])?;
+    if skip_setup && !crate::first_start::supported(&m) {
+        bail!("skip_setup: not worked out for the {} yet", m["name"].as_str().unwrap_or("model"));
     }
     // the boot loader: chosen for a new image of a board that has a choice
     let loaders = firmware::boot_loaders(&m);
@@ -1993,10 +2022,17 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         if !dev.without.is_empty() {
             meta["settings"]["without"] = json!(dev.without.join(","));
         }
-        let mach = Machine { id: id.clone(), dir: dir.clone(), meta };
+        let mut mach = Machine { id: id.clone(), dir: dir.clone(), meta };
         mach.save()?;
         if let Some(note) = mach.prepare()? {
             say(&note);
+        }
+        if skip_setup {
+            mach.set_settings(&json!({crate::first_start::KEY: "on"}))?;
+            say("skip_setup (a tweak, less faithful than the printer): its first start is written as done");
+            for l in mach.meta["first_start"]["written"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                say(&format!("  {l}"));
+            }
         }
         say("ready");
         Ok(())
