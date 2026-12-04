@@ -807,7 +807,7 @@ static uint64_t h7_ahb4_read(void *opaque, hwaddr addr, unsigned size)
         return gd32_gpio_e230_read(h->chip, (page - GPIOA) / 0x400, reg);
     case RCU:
         v = h->rcu[reg / 4];
-        if (reg == 0x74) {
+        if (reg == 0x74 && h->chip->h7_creator5) {
             v |= (v & 1) << 1;                  /* RSTSCK: the watchdog's 32 kHz oscillator is stable when on (the Creator 5's firmware waits) */
         }
         if (reg == 0x00) {
@@ -973,29 +973,34 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
     g_autofree char *n_dtcm = g_strdup_printf("%s.dtcm", name), *n_axi = g_strdup_printf("%s.axi-sram", name);
     g_autofree char *n_apb = g_strdup_printf("%s.apb", name), *n_fmc = g_strdup_printf("%s.fmc", name);
     g_autofree char *n_ahb4 = g_strdup_printf("%s.ahb4", name), *n_as = g_strdup_printf("%s.memory", name);
+    g_autofree char *n_itcm_alias = g_strdup_printf("%s.itcm-alias", name);
     int i;
 
+    QEMU_BUILD_BUG_ON(ITCM_SIZE < 0xf7c4);
     s->h7 = h;
     h->chip = s;
     memory_region_init_rom(&s->flash, NULL, n_flash, FLASH_SIZE, &error_fatal);
     memory_region_add_subregion(&s->mem, FLASH_BASE, &s->flash);
     memory_region_init_ram(&h->itcm, NULL, n_itcm, ITCM_SIZE, &error_fatal);
     memory_region_add_subregion(&s->mem, 0, &h->itcm);
-    /* ITCM's alias: the firmware copies its code to ITCM at 0 and runs it there, but the
-     * chip also answers at 0x1FF00000 (the Creator 5's Kalico build writes data through
-     * the alias: without this it takes a bus fault, c5_mainboardgd_fault.c reports it) */
-    memory_region_init_alias(&h->itcm_alias, NULL, "h737.itcm-alias", &h->itcm, 0, ITCM_SIZE);
-    memory_region_add_subregion(&s->mem, 0x1ff00000, &h->itcm_alias);
-    /* Factory temperature-sensor calibration, where the chip keeps it (0x1FF0F7C0/.C2:
-     * the ADC at 25 C and at -40 C, 12-bit at 3.3 V - the values a GD32H737 leaves the
-     * factory with; Kalico's temperature_mcu reads them for its slope, and both the
-     * same is a division by zero there).  Into the ITCM behind the alias directly:
-     * the address space is not made yet here */
-    uint16_t cal[] = { 1650, 1100 };   /* 0x672, 0x44C */
-    void *itcm_ptr = memory_region_get_ram_ptr(&h->itcm);
+    if (s->h7_creator5) {
+        /*
+         * The Creator 5's (only there, so the K3's chip stays as it was): ITCM's alias at
+         * 0x1FF00000 - the firmware copies its code to ITCM at 0 and runs it there, and the
+         * Creator 5's Kalico build also writes data through 0x1FF00000 (without it a bus fault,
+         * which c5_mainboardgd_fault.c reports) - and in it the factory calibration of the
+         * temperature sensor at 0x1FF0F7C0/C2: the converter's reading at 25 C and at -40 C,
+         * 12 bits of 3.3 V (1650, 1100: values a GD32H737 leaves the factory with, not read from a
+         * chip).  Kalico's temperature_mcu takes its slope from them; both the same would be a
+         * division by zero there.
+         */
+        uint8_t *itcm = memory_region_get_ram_ptr(&h->itcm);
 
-    memcpy((char *)itcm_ptr + 0xf7c0, &cal[0], sizeof(cal[0]));
-    memcpy((char *)itcm_ptr + 0xf7c2, &cal[1], sizeof(cal[1]));
+        memory_region_init_alias(&h->itcm_alias, owner, n_itcm_alias, &h->itcm, 0, ITCM_SIZE);
+        memory_region_add_subregion(&s->mem, 0x1ff00000, &h->itcm_alias);
+        stw_le_p(itcm + 0xf7c0, 1650);
+        stw_le_p(itcm + 0xf7c2, 1100);
+    }
     memory_region_init_ram(&h->dtcm, NULL, n_dtcm, DTCM_SIZE, &error_fatal);
     memory_region_add_subregion(&s->mem, DTCM_BASE, &h->dtcm);
     memory_region_init_ram(&h->axi, NULL, n_axi, AXI_SIZE, &error_fatal);
