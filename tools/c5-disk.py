@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""c5-disk.py DUMPS OUT: the Creator 5's eMMC image for the creator5 machine, from a printer's dumps.
+"""c5-disk.py [--force] DUMPS OUT: the Creator 5's eMMC image for the creator5 machine, from a printer's dumps.
 
 DUMPS is a folder with the dumps of a printer's eMMC, as `dd` makes them on the printer:
 
@@ -10,8 +10,10 @@ DUMPS is a folder with the dumps of a printer's eMMC, as `dd` makes them on the 
 
 OUT gets the whole eMMC, as large as the GPT says it is (the backup header's place plus one
 sector): the boot area (all before the first partition) from the 8 MiB dump, each partition's
-dump at the partition's first sector, and the backup GPT at the end.  The file is sparse: runs
-of zeros are not written.  A missing partition dump is left as zeros, with a warning; the
+dump at the partition's first sector, and the backup GPT at the end.  Runs of zeros are not
+written: the file is sparse on Linux and macOS; on Windows (NTFS) it takes its whole size.
+An existing OUT is not overwritten without --force, and OUT may not be in DUMPS.  The dumps
+are a printer's data, not trusted: a GPT that does not make sense is refused with a message.  A missing partition dump is left as zeros, with a warning; the
 printer's own start-up (mount_mmc_ext4.sh) makes a fresh ext4 file system on usershare or
 userdata when it finds none.  A dump larger than its partition is an error.
 
@@ -27,6 +29,7 @@ import zlib
 
 SECTOR = 512
 CHUNK = 1 << 20
+DISK_MAX = 1 << 40          # 1 TiB: more than any eMMC; a GPT that says more is not believed
 
 
 def gpt(head):
@@ -36,14 +39,23 @@ def gpt(head):
         sys.exit("no GPT in the first 8 MiB dump")
     alt_lba, = struct.unpack_from("<Q", h, 32)
     entries_lba, count, size = struct.unpack_from("<QII", h, 72)
+    if not 0 < alt_lba < DISK_MAX // SECTOR or size < 128 or count > 1024 or count * size > len(head):
+        sys.exit("the GPT's header does not make sense (disk size, entry count or size): not a dump of a Creator 5's eMMC?")
     raw = head[entries_lba * SECTOR:entries_lba * SECTOR + count * size]
+    if len(raw) < count * size:
+        sys.exit("the GPT's partition entries are not in the first 8 MiB dump")
     parts = []
     for i in range(count):
         e = raw[i * size:(i + 1) * size]
         first, last = struct.unpack_from("<QQ", e, 32)
         if first:
-            name = e[56:128].decode("utf-16le").split("\0")[0]
+            if not first <= last < alt_lba:
+                sys.exit(f"GPT entry {i + 1}: sectors {first} to {last} are not on a disk of {alt_lba + 1} sectors")
+            name = e[56:128].decode("utf-16le", "replace").split("\0")[0]
             parts.append((i + 1, first, last, name))
+    if not parts:
+        sys.exit("the GPT has no partitions")
+    parts.sort(key=lambda p: p[1])
     return h, alt_lba, entries_lba, count, size, raw, parts
 
 
@@ -77,9 +89,16 @@ def copy_sparse(src, out, at, limit, name):
 
 
 def main():
-    if len(sys.argv) != 3:
+    args = sys.argv[1:]
+    force = "--force" in args
+    args = [a for a in args if a != "--force"]
+    if len(args) != 2:
         sys.exit(__doc__)
-    dumps, outname = sys.argv[1:]
+    dumps, outname = args
+    if os.path.commonpath([os.path.realpath(dumps), os.path.realpath(outname)]) == os.path.realpath(dumps):
+        sys.exit(f"{outname} is in the dumps' folder {dumps}: put the image elsewhere")
+    if os.path.exists(outname) and not force:
+        sys.exit(f"{outname} exists: not overwritten (--force to replace it)")
     with open(os.path.join(dumps, "mmcblk0-first8M.img"), "rb") as f:
         head = f.read()
     h, alt_lba, _, count, size, raw, parts = gpt(head)
