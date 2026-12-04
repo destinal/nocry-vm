@@ -1,22 +1,17 @@
 {
- "schema": "device",
- "id": "probe/bltouch",
- "kind": "probe",
- "name": "BLTouch (Antclabs)",
- "machine_kinds": [
-  "attached-probe"
- ],
- "about": "Attachable servo probe (attachments.json probes).",
- "pins": {
-  "control": {
-   "dir": "out"
+  "schema": "device",
+  "id": "probe/bltouch",
+  "kind": "probe",
+  "name": "BLTouch (Antclabs)",
+  "machine_kinds": ["attached-probe"],
+  "about": "Attachable servo probe (attachments.json probes).",
+  "pins": {
+    "control": {
+      "dir": "out"
+    },
+    "signal": {
+      "dir": "in"
+    }
   },
-  "signal": {
-   "dir": "in"
-  }
- },
- "sources": [
-  "host/core/src/attachments.json probes",
-  "qemu/hw/arm/probe_attached.c.inc"
- ]
+  "sources": ["host/core/src/attachments.json probes", "qemu/hw/arm/probe_attached.c.inc"]
 }

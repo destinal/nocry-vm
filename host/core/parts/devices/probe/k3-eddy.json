@@ -1,22 +1,17 @@
 {
- "schema": "device",
- "id": "probe/k3-eddy",
- "kind": "probe",
- "name": "K3 eddy-current nozzle-offset coil",
- "machine_kinds": [
-  "eddy-coil"
- ],
- "about": "An oscillator the chip times (capture), changing as metal nears.",
- "pins": {
-  "capture": {
-   "dir": "in"
+  "schema": "device",
+  "id": "probe/k3-eddy",
+  "kind": "probe",
+  "name": "K3 eddy-current nozzle-offset coil",
+  "machine_kinds": ["eddy-coil"],
+  "about": "An oscillator the chip times (capture), changing as metal nears.",
+  "pins": {
+    "capture": {
+      "dir": "in"
+    },
+    "enable": {
+      "dir": "out"
+    }
   },
-  "enable": {
-   "dir": "out"
-  }
- },
- "sources": [
-  "host/core/src/cfg.rs eddy",
-  "qemu/hw/arm/printer_boards.c eddy"
- ]
+  "sources": ["host/core/src/cfg.rs eddy", "qemu/hw/arm/printer_boards.c eddy"]
 }

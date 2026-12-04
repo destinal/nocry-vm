@@ -1,18 +1,14 @@
 {
- "schema": "device",
- "id": "sound/buzzer",
- "kind": "sound",
- "name": "Buzzer",
- "machine_kinds": [
-  "buzzer"
- ],
- "about": "An active or piezo buzzer on a pin.",
- "pins": {
-  "pin": {
-   "dir": "out"
-  }
- },
- "sources": [
-  "host/core/src/cfg.rs buzzer"
- ]
+  "schema": "device",
+  "id": "sound/buzzer",
+  "kind": "sound",
+  "name": "Buzzer",
+  "machine_kinds": ["buzzer"],
+  "about": "An active or piezo buzzer on a pin.",
+  "pins": {
+    "pin": {
+      "dir": "out"
+    }
+  },
+  "sources": ["host/core/src/cfg.rs buzzer"]
 }

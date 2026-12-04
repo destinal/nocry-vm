@@ -1,32 +1,30 @@
 {
- "schema": "device",
- "id": "heater/generic",
- "kind": "heater",
- "name": "Further heater with its thermistor (Klipper's heater_generic, heater_chamber)",
- "machine_kinds": [
-  "heater"
- ],
- "about": "A heater besides the hot ends and the bed, as Klipper's [heater_generic NAME] or [heater_chamber NAME] names it, and its thermistor (its own curve and pull-up). Role chamber: a PTC element with its fan whose heat goes into the chamber's air, which its sensor and the chamber's other sensors read. Role body: a lump of its own that its sensor sits on, losing heat to the room. First-order lumps as the hot end's; power and thermal figures are guesses.",
- "pins": {
-  "pin": {
-   "dir": "out",
-   "about": "the heater's switch"
+  "schema": "device",
+  "id": "heater/generic",
+  "kind": "heater",
+  "name": "Further heater with its thermistor (Klipper's heater_generic, heater_chamber)",
+  "machine_kinds": ["heater"],
+  "about": "A heater besides the hot ends and the bed, as Klipper's [heater_generic NAME] or [heater_chamber NAME] names it, and its thermistor (its own curve and pull-up). Role chamber: a PTC element with its fan whose heat goes into the chamber's air, which its sensor and the chamber's other sensors read. Role body: a lump of its own that its sensor sits on, losing heat to the room. First-order lumps as the hot end's; power and thermal figures are guesses.",
+  "pins": {
+    "pin": {
+      "dir": "out",
+      "about": "the heater's switch"
+    },
+    "adc": {
+      "dir": "analog",
+      "about": "the thermistor"
+    }
   },
-  "adc": {
-   "dir": "analog",
-   "about": "the thermistor"
-  }
- },
- "params": {
-  "role": "chamber | body",
-  "watts": "200 (chamber), 40 (body)",
-  "k_per_watt": "0.5 (chamber: to the air), 2 (body: to the room)",
-  "joule_per_k": "100 (chamber), 150 (body)",
-  "heat_low": "heats with its pin low"
- },
- "sources": [
-  "qemu/hw/arm/printer_boards.c generic heaters and the chamber",
-  "host/core/src/cfg.rs generic_heaters",
-  "Klipper's heater_generic (config reference)"
- ]
+  "params": {
+    "role": "chamber | body",
+    "watts": "200 (chamber), 40 (body)",
+    "k_per_watt": "0.5 (chamber: to the air), 2 (body: to the room)",
+    "joule_per_k": "100 (chamber), 150 (body)",
+    "heat_low": "heats with its pin low"
+  },
+  "sources": [
+    "qemu/hw/arm/printer_boards.c generic heaters and the chamber",
+    "host/core/src/cfg.rs generic_heaters",
+    "Klipper's heater_generic (config reference)"
+  ]
 }

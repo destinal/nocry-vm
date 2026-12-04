@@ -1,21 +1,17 @@
 {
- "schema": "device",
- "id": "probe/crtouch",
- "kind": "probe",
- "name": "CR-Touch (attachable)",
- "machine_kinds": [
-  "attached-probe"
- ],
- "about": "Attachable servo probe.",
- "pins": {
-  "control": {
-   "dir": "out"
+  "schema": "device",
+  "id": "probe/crtouch",
+  "kind": "probe",
+  "name": "CR-Touch (attachable)",
+  "machine_kinds": ["attached-probe"],
+  "about": "Attachable servo probe.",
+  "pins": {
+    "control": {
+      "dir": "out"
+    },
+    "signal": {
+      "dir": "in"
+    }
   },
-  "signal": {
-   "dir": "in"
-  }
- },
- "sources": [
-  "host/core/src/attachments.json probes"
- ]
+  "sources": ["host/core/src/attachments.json probes"]
 }
