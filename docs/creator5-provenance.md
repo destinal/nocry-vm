@@ -186,3 +186,25 @@ Not from any source (guesses, said so in the description's guesses): the frequen
 its depth (1 mm under the bed's top) and wall (1 mm), that the pin feels only a push from below,
 and the pin's place taken from the factory pair (t0_measure - station) rather than [probe]'s
 y_offset.
+
+## Later: the tool docks and the mainboard's motors (2026-12-04)
+
+The docks (printer_boards.c `c5_pins()`, `c5_docks_carriage()`, `c5_lock_step()`; cfg.rs, the
+`[creator5_toolchanger]` docks) and the mainboard's motors (`rotor_turn()`, `rotor_steps()`,
+gd32h737.c `h7_coil_volts()`'s Creator 5 branch; cfg.rs the sense scale, the frame, the X
+switch's polarity) were written for scribbler from facts, in our own words; no Kalico code was
+copied or translated. Facts and where they came from:
+
+| Fact | Source |
+|---|---|
+| Each head has a holder switch (`[gcode_button extruder_posN]`) and a mount/grab switch (`extruder_grabN`), on the heaterBoard, `^!` (closed = low); a head is attached when its grab switch is closed and its holder switch open, docked the other way round, and both closed is "the carriage resting on a docked head"; the four holders' X/Y (tN_dock_x/y), the approach along +X, MOTOR_GRAB / MOTOR_GRAB2 / MOTOR_RELEASE as the lock's turns | Kalico `klippy/extras/creator5_toolchanger.py`; OpenCreator `printer.creator5.cfg`, `printer.motor.cfg`, `config-docs/CREATOR5_TOOLCHANGER.md` (MIT) |
+| The lock's motor is `[manual_stepper gear_stepper]` on the eBoard (step PC14, dir PA2, end switch `!PC15` at the open end); it turns +0.07 to lock, +0.03 more, and back to its switch to release | OpenCreator `printer.motor.cfg` |
+| Kalico's mainboard keeps its motors' step/direction "pins" (port J) inside the firmware and runs field-oriented control with a speed loop and a back-EMF observer; its motor timers count up (CAR 14999) in composite PWM mode, a channel high from CV to COMV_ADD, half the period at 7500 | Kalico `src/stm32/c5_mainboardgd.c` (`setup_pwm_timer()`, `write_control_output()`), `src/c5_mclib.c` (`pwm_phase()`, the observer), `src/stm32/c5_mainboardgd_gpio.c` (virtual port J) |
+| The current sense: 4096 of the converter's counts for 1.1 A, the zero level learned from the first 2000 samples (8192 nominal) | Kalico `src/c5_mclib.c` (`c5_mclib_acq_init()`, `c5_mclib_acquire()`) |
+| Kalico sets up the configuration's extras before the toolhead's axes; a pin shared under `[duplicate_pin_override]` is given its first user's parameters - so X's switch (`endstop_pin: PA15`) is read with `[hd_home X]`'s `!PA15` | Kalico `klippy/printer.py` (`_read_config()`), `klippy/pins.py` (`lookup_pin()`); OpenCreator `printer.base.cfg`, `printer.override.cfg` |
+
+Not from any source (guesses, said so in the description's guesses or the code): the holder
+tolerances (2 mm in Y, 1 mm short in X), where in its turn the lock takes hold (half its first
+turn) and where its end switch closes (a quarter of that from the open end), its stroke (12/7 of
+the first turn), the rotor's inertia (2e-5 kg m^2) and friction (2e-4 N m s/rad), the frame half
+a millimetre beyond the configured travel, the build plate's thickness (1 mm).

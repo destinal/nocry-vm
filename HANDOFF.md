@@ -9669,3 +9669,72 @@ Commits: 98e12e6 (model + describer), 9997267 (describer test), this section and
 provenance's "Later: the eddy pins". Checks: PRINTER_BOARDS_TEST (eddy 6 checks), cargo test core,
 `cargo check --target x86_64-pc-windows-gnu`, describe-all byte-identical for the 24 other
 models, n32-vectors 38/38 (no N32 change), chip-check above.
+
+## The Creator 5's tool docks and its mainboard's motors: G28, tool changes, a two-tool print (2026-12-04)
+
+**The docks** (003edd0; printer_boards.c `c5_pins()`, `c5_docks_carriage()`, `c5_lock_step()`,
+cfg.rs the `[creator5_toolchanger]` docks; facts in docs/creator5-provenance.md "Later: the tool
+docks"): four holders at the right; the carriage at a holder within 2 mm of its Y and 1 mm short
+of its X (World dock_in, worked out by the mainboard's emulator); each head's holder switch
+(extruder_posN) closed while it is in its holder, its grab switch (extruder_grabN) while it
+touches the carriage (heaterBoard pins, low = closed); the lock on the carriage
+([manual_stepper gear_stepper], eBoard PC14/PA2) holds once turned 0.035 (half the firmware's
+first turn; World lock_at/lock_holds, read by the sensors' model too), its end switch (!PC15)
+closes within a quarter of that from the open end; locked at a holder it takes the head, opened
+at the head's holder it leaves it, opened elsewhere the head falls off (control headN=in);
+control dockN=jam jams one. The carriage's one extruder motor feeds the head on it. Description:
+docks.heads[] {x, y, offset, dock_pin/low, grab_pin/low}, docks.lock, docks.plate (1.0); each
+head's offset from the factory figures (tN_measure - t0_measure in X/Y, station_z - tN_measure_z).
+
+**The motors** (b82590d): Kalico's mainboard never writes port J (its PJ step/dir pins are
+virtual, MCU constant C5_MAINBOARD_STEP_BOTH_EDGE) and drives each motor by FOC with a speed loop
+and an observer, so nothing moved before. Now: gd32h737.c reads its motor timers the Creator 5's
+way (up-counting, composite PWM CV..COMV_ADD); for a creator5-board motor whose step pin never
+toggled, `rotor_turn()` gives the rotor torque (km x the current across it), inertia 2e-5 kg m^2
+and friction 2e-4 N m s/rad (guesses) and its electrical angle moves the axis (four full steps a
+turn); the K3 (port J written) moves by its pins as before. cfg.rs: the C5's current sense 0.75
+V/A (Kalico's scale), a frame 0.5 mm beyond the travel, and X's switch read with [hd_home X]'s
+`!PA15` (shared under [duplicate_pin_override]; Kalico sets up extras before the toolhead - why X
+read TRIGGERED away from its switch). axis_step() is split into axis_step() + axis_move().
+
+**SEEN** on installed emulators/CLI/GUI at b82590d (printer c5docks2 made by `create ... c5-emmc.img
+chips=ocfw adb=on`, started by the owner's launcher; deleted afterwards):
+- Klipper ready: creator5_toolchanger sensor_error None, active_tool None (was "Missing dock
+  confirmation for T0,T1,T2,T3"). Right after "ready" the buttons can still read RELEASED for a
+  few seconds (the firmware's first button report) - a G28 sent at once fails with that message.
+- G28 (no speed-ups): X/Y on their switches, Z on the carriage's pin; toolhead 130,130,10, World
+  130.0/130.0/9.98. Then T0, T1, T2, T3, T0, each 5-7 s, active_tool following, offsets applied
+  (Z 12.538/12.545/12.484/12.515/12.538).
+- A two-tool print (c5-two-tools.gcode: C5_PRINT_START TOOL=0 TOOLS=0,1 HOTEND=210 BED=55
+  FLOW_CALIBRATION=0 PURGE=0 PURGE_LINE=0 BED_LEVELING=0 BUILDPLATE_CHECK=0, a square with T0, T1,
+  a square with T1), by `run-test`: complete, ok, 142 s, WITH FAST HEATING (fast_heat=on), no
+  mesh (BED_LEVELING=0). It needs /usr/data/firmwareRes/config/{extruder,zoffset,test}.json, which
+  the public-parts image lacks (C5_AUTO_NOZZLE_Z: "Invalid automatic nozzle Z calibration"):
+  pushed by adb to the copy - extruder.json/zoffset.json written from the configuration's own
+  factory figures (zero touchscreen offsets), test.json FlashForge's (pr1/c5pub/firmwareRes-test.json,
+  never committed).
+- Build plate (C5_CHECK_BUILD_PLATE: the carriage's pin at X43/Y226 against the cup at the
+  cylinder position): plate on -0.0057/-0.0057 "build plate detected" (build_plate_detected True),
+  control plate=off: 1.00 mm apart, False. The factory cylinder_x/y 28.5/214.5 puts the pin 0.67 mm
+  from the cup's middle (station 28.815/215.097), well inside its 4 mm.
+- C5_CALIBRATE_OFFSETS BUILDPLATE_REMOVED=1 TOOL=ALL SAVE=0 (plate off): reference X 28.8243
+  Y 215.1062 Z -2.0115; T0 15.8090/215.2882 (factory t0_measure 15.800/215.280), T1 15.8279/215.2840
+  (15.820/215.280), T2 15.5607/216.0920 (15.550/216.085), T3 15.8763/215.3492 (15.864/215.340);
+  Z over the reference 2.5365/2.5438/2.4830/2.5150 (factory measure - station 2.538/2.545/2.484/2.515):
+  all within 0.013 mm.
+
+**Regression**: U1 from golden u1-stock: ready, G28, T1, T0 (with the docks); K3 from golden
+k3-stock: G28 after its motor-init refusal, toolhead [127,130,5] with my build and with the then
+installed emulators (World within 0.03 mm: stall homing); chip-check basics PASS on the K3's H737
+and the C5's H737 (Kalico mainBoardGD.hex); n32-vectors 38/38; PRINTER_BOARDS_TEST 79/79; cargo
+test (new describer test the_creator5s_docks_lock_and_motors); `cargo check --target
+x86_64-pc-windows-gnu` clean; describe-all byte-identical for every model and the U1.
+
+**Left / mind**
+- Not run by me: OpenCreator's BED_MESH_CALIBRATE in a print start (the eddy agent ran it),
+  flow calibration (FLOW_CALIBRATION: the eBoard's PA sampling over the TMC wire) and the purge
+  in the bucket; a print with the second tool at its print temperature (the test file lets the
+  start macro preheat T1 to 100 C only, min_extrude_temp is -200 in OpenCreator's config).
+- The rotor's inertia/friction are guesses; at 30000 mm/s^2 and 600 mm/s nothing was lost in these
+  runs, but a slip shows as World != toolhead (status x/y vs Klipper) - look there first.
+- The image has no firmwareRes/config; a printer made from an owner's eMMC would have FlashForge's.
