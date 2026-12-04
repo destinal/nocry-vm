@@ -9027,16 +9027,55 @@ it, including its cron line that asks ifconfig.me for the public address every m
 - The probed mesh and the print were not run again (the brief for this step asked for ready, no
   obico, no connections, no new Moonraker warnings and G28); they stay as "Next" below.
 
-**Next (on resume)**: (1) a printer from the new sv08-stock: BED_MESH_CALIBRATE (if it times out
-again on a quiet host: report, and try once with a fixed slow-down by hand, said so), the print
-with fast heating, delete it. (2) The KE: its first-start pages (272 x 480 window; the old
-tap list in ~/scribbler-work/src/ingenic-adb/scripts/ke-firststart.sh joined an open network - now
-the password "scribbler" must be typed on its keyboard: six keys a row, q w e r t y / u i o p a s /
-d f g h j k / l z x c v b at x 23 68 113 158 203 248, rows y 227 272 318 364; Ok/tick at (243,454);
-see ingenic-adb/pics/cr-pw.png), then its self-check; display-server's log names few pages on
-this build (load the changelanguage, agree the policy, wifi connect success, Load cloud user
-information, self_test_sw) - the others need "change". Then CR-10 SE (its pages differ from the
-KE's), K2 / K2 Pro (both from the cache's F021.img; no K2 Plus: "not yet" in models), then i7/i8, V4.
+**SV08 proof, resumed (2026-12-04, v0.1.8 tools; printer from=sv08-stock, fast_heat=on, CPUs 10-14,
+host load 7-13): SEEN** - Klipper ready 87 s after the start; G28; QUAD_GANTRY_LEVEL 0.724 ->
+0.0056 mm; G28 Z; BED_MESH_CALIBRATE 9 x 9 complete in 3m 16s, **no "Communication timeout during
+homing probe"** this time (the watches' fixes, 17759f4 and before); run-test square2.gcode (2
+layers, M190/M109) "complete", 75 s wall, errors []. Printer deleted, snapshot kept. Odd: `wait
+ready` said ready (through adb) while Moonraker did not yet answer on the network (Wi-Fi joined
+from the stick a minute or more later); a `scribbler gcode` sent then hung about 3.5 min. A proof
+script waits until `gcode M115` answers first (golden-more/proof3.sh).
+
+**Recipe ke-stock** (host/core/recipes/ke-stock.json, 41 steps; in recipe.rs SHIPPED). A new
+Ender-3 V3 KE (1.1.0.12, adb + shell, network wifi), no speed-ups. What its first start asks, on
+the Nebula Pad's 272 x 480 screen (taps in that picture):
+- Language (English (205,95), Next step (135,443)) - the screen app logs "load the changelanguage"
+  and "Changelanguage.c ... clicked"; the page is up about 35 s after power-on, before Klipper.
+- Privacy policy: the tick (24,391), Next step (206,443) -> "agree the policy". **A tap on the tick
+  too early is lost**: the first golden make failed there (the page was not drawn yet when the
+  "change" after Next came); the recipe now waits for commu_thread's "AgreePrivacyPolicy value:0"
+  (the page asking) and 3 s.
+- Network: the scan is logged ("[ 1] ... scribbler-open", "[ 2] ... 1 scribbler" - sorted by
+  signal, -40 / -48, so 'scribbler' is second, at (60,114)); the recipe checks that line first.
+  Then the password on the screen's keyboard, a key a step checked by the screen changing (six
+  keys a row: q w e r t y / u i o p a s / d f g h j k / l z x c v b at x 23 68 113 158 203 248,
+  rows y 227 272 318 364), the tick key (243,454) -> "wifi connect success"; a "Connection
+  Successful" box; Next step.
+- Time zone: Next step (left at the default, UTC+08:00 in system_config.json, as the K1 recipes
+  leave it) -> "Load cloud user information". Creality Cloud: Skip (238,20) -> "selftest tips test
+  flag" (the self-check's welcome page).
+- Self-check, Start detecting (206,443): nozzle heating, bed heating, nozzle cleaning, automatic Z
+  offset (CR-Touch; "bltouch: z_offset: 1.696" in the screen log's consolectl lines), auto leveling
+  5 x 5. The screen log marks them only as "f005 auto_offset_detection ... proccess:1..5" and
+  Klipper's own output ("consolectl result = // Mesh Bed Leveling Complete"); "Self-test completed"
+  logs nothing, so its OK is checked by the screen changing. Both results are saved by the
+  firmware (printer.cfg SAVE_CONFIG: [bltouch] z_offset, [bed_mesh default]); self_test_sw 0.
+- The stock KE has no Moonraker; `scribbler gcode` goes through Creality's LAN service and only
+  sends (no answer, does not wait): the proof script waits idle and reads klippy.log over adb
+  (golden-more/proof4.sh).
+- **SEEN: `golden make ke-stock` 11m 33s** (load 10-21; auto leveling 4 min of it, the board read
+  busy and time slowed 4-20 x), snapshot **ke-stock**. The "Self-test completed" OK took two
+  touches (the first brought no change within 15 s): the second may have landed on the home
+  screen's Files button at the same place - harmless (the screen starts on its home page).
+- **SEEN, proof** (printer from=ke-stock, fast_heat=on, deleted afterwards): Klipper ready 39 s
+  after the start; G28 65 s; BED_MESH_CALIBRATE (the CR-Touch, 25 points) "Mesh Bed Leveling
+  Complete" in 155 s; run-test square2.gcode through Creality's LAN service "complete" in 142 s
+  (print 27 s), its only "errors" Creality's own key61 lines ("Unknown command:WAIT_TEMP_END",
+  "PRINT_PREPARED", which the screen sends).
+
+**Next**: CR-10 SE (the KE's pages with its own differences: ingenic-adb/pics/cr-*.png; "Previous"
+/ "Next" labels), K2 / K2 Pro (both from the cache's F021.img; no K2 Plus: "not yet" in models),
+then i7/i8, V4.
 
 ## Further heaters and the chamber: [heater_generic], [heater_chamber], a chamber model (2026-12-03)
 
