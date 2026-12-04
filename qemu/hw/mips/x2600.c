@@ -48,6 +48,7 @@ const X2000Layout x2600_layout = {
     .uart_hz = X2000_EXT_HZ,
     .usb_host = X2600_USB, .irq_usb_host = X2600_IRQ_USB,
     .ram_max = 512 * MiB, .ram_high = X2600_RAM_HIGH,
+    .pwm = X2600_PWM,
 };
 
 #define UIMAGE_MAGIC    0x27051956
@@ -192,17 +193,20 @@ static uint32_t load_uimage_buf(const uint8_t *img, size_t len, const char *what
 
 /*
  * The clocks as the SPL leaves them, for the kernel's clock driver (clk-x2600.c) to read:
- * APLL and MPLL 1200 MHz (m = 50, n = 1, od1 = od0 = 1; "on" follows "enable" in the CPM's
- * model), the CPU on APLL, L2 cache at half, AHB0 and AHB2 at 200 MHz and APB at 100 MHz from
- * MPLL.  Approximate: chosen from the driver's rate table, not read on a printer; only the
- * relations matter here (no device in the emulator runs at a clock's pace).
+ * APLL 1152 MHz and MPLL 1200 MHz (m = 48 and 50, n = 1, od1 = od0 = 1; "on" follows "enable"
+ * in the CPM's model), the CPU on APLL, L2 cache at half, AHB0 and AHB2 at 200 MHz and APB at
+ * 100 MHz from MPLL.  The APLL is the printer's: its SPL's settings on the eMMC (the 24 MHz
+ * crystal, then 1152000000 for the CPU) and its lpj=11476992 (1148 million loops a second) say
+ * so, and the PWM block's clock, APLL / 3 = 384 MHz, is what OpenCreator's beeper measured
+ * (x2000_soc.c).  The rest is approximate: chosen from the driver's rate table, not read on a
+ * printer; only the relations matter there (no device in the emulator runs at a clock's pace).
  */
 static void x2600_spl_clocks(X2000State *s)
 {
-    const uint32_t pll = (50u << 20) | (1u << 14) | (1u << 11) | (1u << 8) | 1;
+    const uint32_t pll = (1u << 14) | (1u << 11) | (1u << 8) | 1;
 
-    s->cpm[0x10 >> 2] = pll;                    /* CPAPCR */
-    s->cpm[0x14 >> 2] = pll;                    /* CPMPCR */
+    s->cpm[0x10 >> 2] = (48u << 20) | pll;      /* CPAPCR */
+    s->cpm[0x14 >> 2] = (50u << 20) | pll;      /* CPMPCR */
     s->cpm[0x00 >> 2] = (2u << 30) | (1u << 28) | (2u << 26) | (2u << 24) |     /* CPCCR: sources */
                         (11u << 16) | (5u << 12) | (5u << 8) | (1u << 4) | 0;   /* APB, AHB2, AHB0, L2, CPU dividers - 1 */
 }
@@ -348,6 +352,11 @@ static void creator5_class_init(ObjectClass *oc, const void *data)
      * gen-bootlogo.py; GrumpyScreen's display_rotate: 1), so the window turns it clockwise.
      */
     xc->rotate = 90;
+    /*
+     * The buzzer: PWM channel 13, on PC12 (the device tree's pwm13_pc; FlashForge's cmd_pwm and
+     * OpenCreator's beeper call it "pc12").  Seen: cmd_pwm set_wc pc12 wrote channel 13's WCFG.
+     */
+    xc->buzzer_pwm = 13 + 1;
 }
 
 static const TypeInfo x2600_types[] = {

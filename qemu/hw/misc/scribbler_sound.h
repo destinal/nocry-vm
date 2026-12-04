@@ -13,7 +13,8 @@
  *     <wall ms> <machine ms> <buzzer> <hz> <duty %>
  *
  * wall: this computer's clock, milliseconds since 1970 - when it happened here, which is what a
- * player needs; machine: the emulator's own time.  hz 0: the buzzer went silent.  A buzzer that
+ * player needs; machine: the emulator's own time.  hz 0: the buzzer went silent (a buzzer used
+ * as a DAC has lines of samples instead: sound_log_pcm()).  A buzzer that
  * sounds by itself while its pin is on (an "active" one) is told with its own pitch and duty
  * 100; one that is driven with a square wave (a piezo disc, "passive") with that wave's
  * frequency and duty.
@@ -141,7 +142,7 @@ static inline int64_t tone_tick(ToneWatch *w, int64_t ns)
 
 /* One line of the file; nothing unless SCRIBBLER_SOUND is set. */
 #ifndef PRINTER_BOARDS_TEST
-static inline void sound_log(const char *name, int64_t wall_us, int64_t ns, int hz, int duty)
+static inline FILE *sound_file(void)
 {
     static FILE *f;
     static bool tried;
@@ -154,8 +155,37 @@ static inline void sound_log(const char *name, int64_t wall_us, int64_t ns, int 
             f = fopen(path, "a");
         }
     }
+    return f;
+}
+
+static inline void sound_log(const char *name, int64_t wall_us, int64_t ns, int hz, int duty)
+{
+    FILE *f = sound_file();
+
     if (f) {
         fprintf(f, "%.3f %.3f %s %d %d\n", wall_us / 1e3, ns / 1e6, name, hz, duty);
+        fflush(f);
+    }
+}
+
+/*
+ * A buzzer driven as a DAC: a PWM whose carrier is above hearing, its duty changed thousands of
+ * times a second (the Creator 5's melodies, x2000_soc.c).  Told as samples, not as tones: one
+ * line for a block of them, its first sample at wall_us / ns,
+ *
+ *     <wall ms> <machine ms> <buzzer> pcm <rate> <samples, base64>
+ *
+ * each sample a byte, the buzzer's mean level over that sample's time (0: low throughout, 255:
+ * high throughout).  An older launcher reads "pcm" as no number and skips the line.
+ */
+static inline void sound_log_pcm(const char *name, int64_t wall_us, int64_t ns, int rate, const uint8_t *samples, int n)
+{
+    FILE *f = sound_file();
+
+    if (f && n > 0) {
+        g_autofree gchar *b64 = g_base64_encode(samples, n);
+
+        fprintf(f, "%.3f %.3f %s pcm %d %s\n", wall_us / 1e3, ns / 1e6, name, rate, b64);
         fflush(f);
     }
 }

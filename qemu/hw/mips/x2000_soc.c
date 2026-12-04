@@ -740,6 +740,243 @@ static const MemoryRegionOps ddr_pll_ops = {
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
 
+/* ---- PWM (the X2600's; on the X2000E the block keeps the catch-all) ---- */
+
+/*
+ * The X2600's PWM block (0x13610000, "ingenic,x2600-pwm" in the Creator 5's device tree), as
+ * Ingenic's driver for it uses it (soc_pwm.ko, the SDK's module_driver/soc/x2600_510/pwm/pwm.c:
+ * the registers below are the ones its code writes and reads).  16 channels:
+ *   0x00 ENS   1s written: those channels start        0x04 ENC   1s written: those channels stop
+ *   0x08 EN    the channels running                   0x10 UPT   1s written: those channels take
+ *                                                                the waveform last written to WCFG
+ *   0x14 BUSY  channels still taking one (never here) 0x24, 0x28 a bit a channel: its output levels
+ *   0x40 + 4n  CCFG: bits 15:0 the channel's divider less one (cmd_pwm's "prescale")
+ *   0x80 + 4n  WCFG: bits 31:16 the ticks the output is high in each period, 15:0 the ticks low
+ * Its clock is the CPM's PWM clock (register 0x6c: bits 31:30 the source - 0 APLL, 1 MPLL, 2
+ * EPLL - and bits 7:0 a divider less one; seen in the emulated kernel's clock tree): the driver
+ * asks for 500 MHz and gets APLL / 3, 384 MHz from the 1152 MHz APLL the printer's SPL sets
+ * (x2600.c) - the 64 MHz at prescale 6 that OpenCreator's beeper measured.  The DMA mode (0x100
+ * and up: a channel fed waveforms by DMA) is not modelled; those registers read back.
+ *
+ * The buzzer on a channel (the class's buzzer_pwm; the Creator 5's is channel 13 on PC12, "pc12"
+ * to FlashForge's cmd_pwm) is told to the launcher (../misc/scribbler_sound.h) in one of two ways:
+ * - a carrier that can be heard (20 Hz to 20 kHz: a beep, OpenCreator's BEEP / C5_BUZZER) is a
+ *   tone of its frequency and duty, a line a change;
+ * - a carrier above hearing whose duty keeps changing is a DAC (OpenCreator's C5_MIDI: its
+ *   chelper/c5_buzzer.c writes a duty 16000 times a second at a 64 kHz carrier): its output's mean
+ *   level, as 16000 samples a second, a line for every 20 ms of them.  The samples begin with a
+ *   change of level and end after 20 ms without one, so a channel standing still costs nothing;
+ *   a single change with none after it (the beeper setting the channel up between notes at a
+ *   50 MHz carrier) is a step, not told.
+ * Machine time throughout: a level's share of a sample is how long it lasted in the machine.
+ */
+#define PWM_NCH         16
+#define PWM_RATE        16000
+#define PWM_SLOT_NS     (NANOSECONDS_PER_SECOND / PWM_RATE)
+#define PWM_BLOCK       320             /* samples a line: 20 ms */
+#define PWM_DAC_HZ      20000           /* a carrier at least this fast is not heard: its duty is the sound */
+#define CPM_PWMCDR      0x6c
+
+typedef struct X2000Pwm {
+    X2000State *s;
+    uint32_t regs[0x400 / 4];           /* as written (CCFG, WCFG, the levels, the DMA's) */
+    uint32_t en;                        /* the channels running */
+    uint32_t live[PWM_NCH];             /* the waveform each makes: WCFG as it was at its UPT or its start */
+    int ch;                             /* the buzzer's channel; -1: none */
+    int hz, duty;                       /* what was last told of it as a tone */
+    bool dac, first;                    /* samples being made; ... the first block of them */
+    bool debug;                         /* SCRIBBLER_PWM_DEBUG: the writes on stderr */
+    double level;                       /* the output's mean level now, 0 to 1 */
+    int64_t at;                         /* machine ns the samples are made up to */
+    int64_t t0;                         /* ... the block's first sample's start */
+    int64_t changed;                    /* when the level last changed */
+    double acc;                         /* level x ns in the sample under way */
+    int n;                              /* samples in the block */
+    uint8_t buf[PWM_BLOCK];
+    QEMUTimer *timer;
+} X2000Pwm;
+
+/* the block's clock, Hz (0: its source PLL is off) */
+static double pwm_clock_hz(X2000State *s)
+{
+    uint32_t cdr = s->cpm[CPM_PWMCDR >> 2], src = cdr >> 30;
+    uint32_t pll = src < 3 ? s->cpm[(CPM_CPAPCR + 4 * src) >> 2] : 0;
+    unsigned m = pll >> 20 & 0xfff, n = pll >> 14 & 0x3f, od1 = pll >> 11 & 7, od0 = pll >> 8 & 7;
+
+    if (!(pll & 1) || !m || !n || !od1 || !od0) {
+        return 0;
+    }
+    return (double)X2000_EXT_HZ * m / n / od1 / od0 / ((cdr & 0xff) + 1);
+}
+
+static void pwm_flush(X2000Pwm *p)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    sound_log_pcm("buzzer", g_get_real_time() - (now - p->t0) / 1000, p->t0, PWM_RATE, p->buf, p->n);
+    p->n = 0;
+}
+
+/* the samples up to machine time t, at the level there has been since the last call */
+static void pwm_advance(X2000Pwm *p, int64_t t)
+{
+    while (p->dac && p->at < t) {
+        int64_t end = p->t0 + (int64_t)(p->n + 1) * PWM_SLOT_NS, upto = MIN(t, end);
+
+        p->acc += p->level * (upto - p->at);
+        p->at = upto;
+        if (upto < end) {
+            break;
+        }
+        p->buf[p->n++] = (uint8_t)(MIN(MAX(p->acc / PWM_SLOT_NS, 0.0), 1.0) * 255 + 0.5);
+        p->acc = 0;
+        if (p->n == PWM_BLOCK) {
+            int64_t began = p->t0;
+            /* one change of level and nothing after it (the beeper's set-up between notes): a step, not told */
+            bool step = p->first && p->changed <= began;
+
+            if (step) {
+                p->n = 0;
+            } else {
+                pwm_flush(p);
+            }
+            p->first = false;
+            p->t0 = end;
+            if (p->changed < began || step) {
+                p->dac = false;             /* a whole block at one level: silence from here */
+            }
+        }
+    }
+}
+
+static void pwm_tick(void *opaque)
+{
+    X2000Pwm *p = opaque;
+
+    pwm_advance(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    if (p->dac) {
+        timer_mod(p->timer, p->t0 + PWM_BLOCK * PWM_SLOT_NS);
+    }
+}
+
+/* what the buzzer's channel does now: a tone, a DAC's level, or nothing */
+static void pwm_buzzer(X2000Pwm *p)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int ch = p->ch, hz = 0, duty = 0;
+    uint32_t high = p->live[ch] >> 16, whole = high + (p->live[ch] & 0xffff);
+    bool on = p->en >> ch & 1;
+    double carrier = on && whole ? pwm_clock_hz(p->s) / ((p->regs[(0x40 + 4 * ch) >> 2] & 0xffff) + 1) / whole : 0;
+    double level = on && whole ? (double)high / whole : 0;
+
+    if (carrier >= 20 && carrier < PWM_DAC_HZ && high && high < whole) {
+        hz = (int)(carrier + 0.5);
+        duty = (int)(high * 100.0 / whole + 0.5);
+    }
+    if (hz != p->hz || duty != p->duty) {
+        p->hz = hz;
+        p->duty = duty;
+        sound_log("buzzer", g_get_real_time(), now, hz, duty);
+    }
+    if (level == p->level) {
+        return;
+    }
+    pwm_advance(p, now);
+    if (!p->dac && carrier >= PWM_DAC_HZ) {
+        p->dac = p->first = true;           /* samples from this change on */
+        p->t0 = p->at = now;
+        p->n = 0;
+        p->acc = 0;
+        timer_mod(p->timer, p->t0 + PWM_BLOCK * PWM_SLOT_NS);
+    }
+    p->level = level;
+    p->changed = now;
+}
+
+static uint64_t pwm_read(void *opaque, hwaddr addr, unsigned size)
+{
+    X2000Pwm *p = opaque;
+    hwaddr reg = addr & ~3;
+    uint32_t v;
+
+    switch (reg) {
+    case 0x00: case 0x04: case 0x08:
+        v = p->en;
+        break;
+    case 0x10: case 0x14:
+        v = 0;                              /* a new waveform is taken at once */
+        break;
+    default:
+        v = reg < sizeof(p->regs) ? p->regs[reg >> 2] : 0;
+    }
+    return extract64(v, (addr & 3) * 8, size * 8);
+}
+
+static void pwm_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    X2000Pwm *p = opaque;
+    hwaddr reg = addr & ~3;
+    uint32_t v = deposit32(reg < sizeof(p->regs) ? p->regs[reg >> 2] : 0, (addr & 3) * 8, size * 8, val), mask = 0;
+    int n;
+
+    if (p->debug) {
+        fprintf(stderr, "pwm: %03x = %08x\n", (unsigned)reg, v);
+    }
+    switch (reg) {
+    case 0x00:                              /* ENS: started channels take their waveform */
+        mask = v & 0xffff & ~p->en;
+        p->en |= v & 0xffff;
+        break;
+    case 0x04:
+        p->en &= ~v;
+        break;
+    case 0x10:
+        mask = v & 0xffff;
+        break;
+    default:
+        if (reg < sizeof(p->regs)) {
+            p->regs[reg >> 2] = v;
+        }
+    }
+    for (n = 0; mask >> n; n++) {
+        if (mask >> n & 1) {
+            p->live[n] = p->regs[(0x80 + 4 * n) >> 2];
+        }
+    }
+    if (p->ch >= 0 && (reg <= 0x10 || reg == 0x40 + 4 * (hwaddr)p->ch)) {
+        pwm_buzzer(p);
+    }
+}
+
+static const MemoryRegionOps pwm_ops = {
+    .read = pwm_read, .write = pwm_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void pwm_reset(X2000Pwm *p)
+{
+    memset(p->regs, 0, sizeof(p->regs));
+    memset(p->live, 0, sizeof(p->live));
+    p->en = 0;
+    if (p->ch >= 0) {
+        pwm_buzzer(p);                      /* silent, said so if it sounded */
+    }
+}
+
+static void pwm_init(X2000State *s, MemoryRegion *sysmem)
+{
+    static MemoryRegion mr;
+    X2000Pwm *p = g_new0(X2000Pwm, 1);
+
+    p->s = s;
+    p->ch = X2000_MACHINE_GET_CLASS(s)->buzzer_pwm - 1;
+    p->debug = g_getenv("SCRIBBLER_PWM_DEBUG") != NULL;
+    p->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pwm_tick, p);
+    s->pwm = p;
+    memory_region_init_io(&mr, OBJECT(s), &pwm_ops, p, "x2000.pwm", 0x1000);
+    memory_region_add_subregion(sysmem, s->soc->pwm, &mr);
+}
+
 /* ---- */
 
 void x2000_soc_reset(X2000State *s)
@@ -787,6 +1024,9 @@ void x2000_soc_reset(X2000State *s)
     x2000_dpu_reset(s);
     x2000_vpu_reset(s);
     memset(s->ddr, 0, sizeof(s->ddr));
+    if (s->pwm) {
+        pwm_reset(s->pwm);
+    }
     g_hash_table_remove_all(s->other);
     x2000_update_irq(s);
 }
@@ -830,6 +1070,9 @@ void x2000_soc_init(X2000State *s, MemoryRegion *sysmem)
 
     x2000_dpu_init(s, sysmem);
     x2000_vpu_init(s, sysmem);
+    if (s->soc->pwm) {
+        pwm_init(s, sysmem);
+    }
 
     qdev_init_gpio_in_named_with_opaque(DEVICE(s->cpu[0]), x2000_set_irq, s, "x2000-irq", X2000_NIRQ);
     qdev_init_gpio_in_named_with_opaque(DEVICE(s->cpu[0]), x2000_gpio_set, s, "x2000-gpio", X2000_NGPIO * 32);

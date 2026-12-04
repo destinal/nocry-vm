@@ -72,6 +72,7 @@ typedef struct X2000Layout {
     int irq_usb_host;
     uint64_t ram_max;               /* the first 256 MiB at 0, the rest at ram_high */
     hwaddr ram_high;
+    hwaddr pwm;                     /* the PWM block with a model (X2600: x2000_soc.c); 0: none, its registers read back */
 } X2000Layout;
 
 extern const X2000Layout x2000_layout;
@@ -84,6 +85,7 @@ struct X2000MachineClass {
     uint32_t rotate;                /* how the screen is mounted: the window's turn unless told otherwise */
     int wifi_wake_gpio;             /* the Wi-Fi chip's interrupt line to the SoC (WL_HOST_WAKE): GPIO number */
     int buzzer_gpio;                /* a buzzer that sounds while this pin is high: GPIO number; 0: none */
+    int buzzer_pwm;                 /* a buzzer on channel n of the PWM block (layout's pwm): n + 1; 0: none */
     bool sdio_wifi;                 /* the Wi-Fi chip on MSC1 (Creality's boards) */
     const X2000Layout *soc;         /* X2000E (default) or X2600 */
     bool (*boot)(X2000State *s);    /* starts core 0 at reset; default: the boot ROM's way, from the SPL */
@@ -174,6 +176,7 @@ struct X2000State {
     char *eth_trace_pins;           /* pins whose changes it records: "all", ports "PC", pins "PB28", comma-separated */
     char *eth_phy_reset, *eth_phy_power;   /* the PHY's reset pin (default PC05); a pin its supply follows (what-if) */
     bool eth_phy_wedge;             /* what-if: a PHY re-powered with its reset line high stops answering MDIO */
+    struct X2000Pwm *pwm;           /* the PWM block and the buzzer on it (x2000_soc.c), where the layout has one */
 };
 
 struct USBBus;

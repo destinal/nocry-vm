@@ -22,6 +22,7 @@
 #define X2600_EFUSE     0x13480000
 #define X2600_USB       0x13540000  /* the second DWC2, host only (the Wi-Fi dongle's) */
 #define X2600_RAM_HIGH  0x30000000  /* the second 256 MiB of memory */
+#define X2600_PWM       0x13610000  /* 16 channels, the buzzer on one (x2000_soc.c) */
 
 #define X2600_IRQ_I2C0  59          /* I2C n: 59 - n */
 #define X2600_IRQ_USB   2
