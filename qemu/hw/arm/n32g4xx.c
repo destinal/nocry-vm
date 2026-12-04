@@ -118,6 +118,7 @@ typedef struct N32Timer {
 typedef struct N32Dma {
     uint32_t ccr, cndtr, cpar, cmar, chsel;
     uint32_t count;                 /* CNDTR as it was written: a circular channel starts over with it */
+    bool busy;                      /* moving an item: a request its own move makes is not taken (n32_dma_request()) */
 } N32Dma;
 
 /* what asks DMA1 for a transfer */
@@ -404,9 +405,16 @@ static void n32_dma_request(N32 *n, int req)
         uint32_t v = 0, done;
         bool mine = n->g430 ? req == REQ_TIM8_UP && (d->chsel & 0x3f) == 0x32 : g455_channel[req] == ch + 1;
 
-        if (!(d->ccr & 1) || !mine || !d->cndtr) {
+        if (!(d->ccr & 1) || !mine || !d->cndtr || d->busy) {
             continue;
         }
+        /*
+         * A move can make another request (a byte written to a USART comes back on its
+         * receiver; one written to the DMA's own registers wakes a sender): the channel does
+         * not serve one while it moves, or a guest's channel aimed at itself would recurse
+         * without end.
+         */
+        d->busy = true;
         done = d->count - d->cndtr;
         if (to_periph) {
             address_space_read(&n->as, d->cmar + ((d->ccr & (1 << 7)) ? done * mw : 0), MEMTXATTRS_UNSPECIFIED, &v, mw);
@@ -415,7 +423,8 @@ static void n32_dma_request(N32 *n, int req)
             address_space_read(&n->as, d->cpar + ((d->ccr & (1 << 6)) ? done * pw : 0), MEMTXATTRS_UNSPECIFIED, &v, pw);
             address_space_write(&n->as, d->cmar + ((d->ccr & (1 << 7)) ? done * mw : 0), MEMTXATTRS_UNSPECIFIED, &v, mw);
         }
-        if (--d->cndtr == 0) {
+        d->busy = false;
+        if (d->cndtr && --d->cndtr == 0) {
             n->dma_isr |= 0x3 << (4 * ch);     /* complete, and the channel's global flag */
             if (d->ccr & (1 << 5)) {
                 d->cndtr = d->count;
