@@ -232,3 +232,24 @@ Facts about the printer and its firmware, and where they came from:
 Not from any source (guesses, said so in the description's guesses): the carriage's resonances,
 50 Hz in X and 40 Hz in Y (no measurement of a real Creator 5 seen; the simulator's default for
 other printers is 52/43), and its damping (the simulator's 0.07 for every printer).
+
+## Later: the four chips simulated (2026-12-04)
+
+The simulated chips' models of Kalico's Creator 5 builds (qemu/hw/arm `klipper_sim_c5.c.inc`,
+`klipper_sim_c5_board.c.inc`, tests `klipper_sim_c5_test.c.inc`) were written for scribbler
+from facts, in our own words; no Kalico code was copied or translated. Facts and where they came
+from:
+
+| Fact | Source |
+|---|---|
+| The four builds' commands, responses, constants (C5_MAINBOARD_STEP_BOTH_EDGE, C5_EBOARD_TMC_UART), pins (PG0 and PD0 named on their own) and move queues (4096, the levelBoard 3712) | the builds' own dictionaries; the emulated chips' answers |
+| The eBoard's and levelBoard's detectors: a sample each 500 (eBoard) or 501 (levelBoard) swings of the coil, the chip's clock between two; a ring of 11 looked at every 500 us; median and median absolute deviation; 2 s standing still (deviation 2 or less) before the baseline is the running average (a quarter of each sample) and the threshold three times the noise (eBoard -20..-60, levelBoard 20..60); a smoothing of a quarter in sixteenths; eBoard low at or below the threshold four samples running, high 2 above it for three; levelBoard low at or above it four running, high 2 below for three; 150+ fifteen times running: low at once; a moderate change held 200 (eBoard: the new baseline) or 100 samples (levelBoard: the new reference); the eBoard calibrates again and again, the levelBoard once; the eBoard's pin low with fewer than two samples or none for 5 ms; homing arms (eBoard: low, smoothing cleared) or ends (levelBoard: high); GET_BASIC_PARAM, REMOVE_PEEL, endstop_recover_state, set_trigger_threshold (the eBoard refuses beyond +-200) | Kalico `src/c5_eboard.c`, `src/c5_levelboard.c`, `src/c5_endstop.c`, `src/stm32/c5_eboard.c`, `src/stm32/c5_levelboard.c` |
+| c5_tmc_uart_send: bus 0 only, a write of 8 or a read of 4 (answered 8); the reply is what the receiver caught - the request's echo and the driver's answer | Kalico `src/stm32/c5_eboard.c` |
+| pa_action 11 stops the counter while the extruder driver's load figure is sampled; another action starts it again; get_emcu_pa_value answers a verdict | Kalico `src/c5_eboard.c` |
+| config_mclib's motor 3 is refused ("Unsupported mainBoardGD motor"), above 3 or without an inductance "Invalid mclib configuration"; mclib_query_status / _slip_event / _timing answer with mclib_status, mclib_slip_event (valid 0 when none), and mclib_timing + mclib_timing_run + mclib_quality | Kalico `src/c5_mainboardgd.c` |
+| The LIS2DW's stream: FIFO_SAMPLES (0x2F, count bits 5-0, overrun bit 6) each rest_ticks; at 48 bytes or more one read of 48 from 0x28; status with the queue's bytes | Kalico `src/sensor_lis2dw.c` |
+| The mainboard reads its temperature sensor's calibration words with debug_read at 0x1FF0F7C0/2 | the emulated chip's tap |
+
+What the models leave out (said in the file): the mainboard's motor control - a simulated mainboard
+is a perfect motor controller, each step a microstep of the rotor (no slip, stall or coil current);
+the flow calibration's load comparison (always 0); the LIS3DH and I2C variants.

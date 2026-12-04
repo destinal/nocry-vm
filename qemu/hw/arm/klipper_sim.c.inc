@@ -61,6 +61,12 @@ typedef struct KsHw {
     void (*leds)(void *o, int pin, const uint8_t *data, int len);  /* a light strip's bytes, as sent */
     void (*restart)(void *o);                                  /* the chip resets itself: ksim_restart() soon */
     void (*say)(void *o, const char *text);                    /* for the chip's log */
+    /* the Creator 5's chips' (klipper_sim_c5.c.inc); NULL where a board has none of it */
+    double (*count_hz)(void *o, int pin);                      /* how fast what a timer counts on this pin swings (Hz); 0: nothing */
+    /* a datagram to the stepper drivers on the chip's driver serial port `bus`; the answer's 8 bytes if a read is answered (returns 8) */
+    int (*tmc_bus)(void *o, int bus, const uint8_t *msg, int len, uint8_t answer[8]);
+    void (*pwm)(void *o, int pin, uint32_t cycle_ticks, uint32_t value, uint32_t value_max);   /* a timer's PWM on the pin */
+    bool (*peek)(void *o, uint32_t addr, int size, uint32_t *value);   /* the chip's memory, as a program reads it */
 } KsHw;
 
 typedef struct KsTimer KsTimer;
@@ -100,6 +106,9 @@ enum {
     KR_MANUAL_PRES, KR_MANUAL_STEPS,
     KR_BULK_DATA, KR_BULK_STATUS, KR_LCP_STATE,     /* the newer form of a sensor's stream; Kalico's load cell probe */
     KR_CANBUS_STATUS,                               /* a chip on CAN (klipper_sim_can.c.inc) */
+    KR_DEBUG_RESULT,
+    KR_C5_TMC, KR_TRIGGER_THRESHOLD, KR_PARAM_VALUE, KR_PEEL_DATA, KR_PA_VALUE,      /* klipper_sim_c5.c.inc */
+    KR_MCLIB_STATUS, KR_MCLIB_SLIP, KR_MCLIB_TIMING, KR_MCLIB_TIMING_RUN, KR_MCLIB_QUALITY,
     KR_N
 };
 static const struct { const char *name, *args; } ks_rsps[KR_N] = {
@@ -137,13 +146,25 @@ static const struct { const char *name, *args; } ks_rsps[KR_N] = {
     [KR_BULK_STATUS] = { "sensor_bulk_status", "oid clock query_ticks next_sequence buffered possible_overflows" },
     [KR_LCP_STATE] = { "load_cell_probe_state", "oid is_homing_trigger trigger_ticks" },
     [KR_CANBUS_STATUS] = { "canbus_status", "rx_error tx_error tx_retries canbus_bus_state" },
+    [KR_DEBUG_RESULT] = { "debug_result", "val" },
+    [KR_C5_TMC] = { "c5_tmc_uart_response", "bus read*" },
+    [KR_TRIGGER_THRESHOLD] = { "trigger_threshold", "threshold" },
+    [KR_PARAM_VALUE] = { "param_value", "value reserve" },
+    [KR_PEEL_DATA] = { "peel_data", "value" },
+    [KR_PA_VALUE] = { "pa_value", "value" },
+    [KR_MCLIB_STATUS] = { "mclib_status", "oid stall stalls slips slip_total samples tracked torque_min torque_max err_min err_max" },
+    [KR_MCLIB_SLIP] = { "mclib_slip_event", "oid index valid kind source state level segment step_time period error step drift speed omega" },
+    [KR_MCLIB_TIMING] = { "mclib_timing", "oid max total samples d_integral d_samples hold_noise hold_samples" },
+    [KR_MCLIB_TIMING_RUN] = { "mclib_timing_run", "oid run_max run_avg run_samples gap_max missed timer_max own_max serial_max timer_steal tick_steal" },
+    [KR_MCLIB_QUALITY] = { "mclib_quality", "oid ripple ripple_samples" },
 };
 
 /* ---- what an oid can be ---- */
 
 enum { KO_NONE, KO_DIGITAL_OUT, KO_STEPPER, KO_ENDSTOP, KO_TRSYNC, KO_ANALOG_IN, KO_TMCUART, KO_SPI, KO_ADXL,
        KO_BUTTONS, KO_COUNTER, KO_NEOPIXEL, KO_FANCHECK, KO_PRES, KO_ZSTEP,
-       KO_HX711S, KO_LCP, KO_SOS };     /* klipper_sim_kalico.c.inc */
+       KO_HX711S, KO_LCP, KO_SOS,       /* klipper_sim_kalico.c.inc */
+       KO_PWM, KO_LIS2DW, KO_MCLIB };   /* klipper_sim_c5.c.inc */
 
 typedef struct KsQueued {               /* a queue_digital_out not yet begun */
     uint64_t clock;
@@ -298,6 +319,23 @@ struct KsObj {
             int32_t raw[4][5];
             double c[4][5], s[4][2];
         } sos;
+        struct {                                /* a timer's PWM on a pin (klipper_sim_c5.c.inc) */
+            int pin;
+            uint32_t cycle, value, def, max_duration;
+            uint64_t clock;                     /* of the queued value (pending) */
+            uint32_t next;
+            bool pending;
+        } pwm;
+        struct {                                /* an LIS2DW on SPI (klipper_sim_c5.c.inc) */
+            int spi_oid;
+            uint32_t rest_ticks;
+            uint16_t sequence, overflows;
+            int pending;                        /* bytes the chip's queue holds, as last asked */
+        } lis;
+        struct {                                /* a motor the mainboard drives itself (klipper_sim_c5.c.inc) */
+            int stepper;
+            uint32_t run_ma, hold_ma;
+        } mclib;
     } u;
 };
 
@@ -349,7 +387,21 @@ struct KSim {
     const char *doing;                  /* the command being run */
     char error[160];                    /* why it stopped, for whoever asks */
     uint64_t steps, commands, too_close;
+    /* the Creator 5's chips (klipper_sim_c5.c.inc): which of them the dictionary is, its eddy detector */
+    char mcu[32];
+    int c5_kind;
+    struct KsC5 *c5;
+    bool step_pulse;                    /* a step of a both-edge stepper goes to the board as a whole pulse (its "pins" are the firmware's own) */
+    int pwm_max;
 };
+
+/* klipper_sim_c5.c.inc's, which the engine calls (each does nothing on other chips) */
+static int ks_c5_pin(KSim *k, int pin);                 /* a pin that is the firmware's own (an eddy detector's): its level; -1: a real pin */
+static void ks_c5_endstop_home(KSim *k, bool on);       /* an end switch starts (on) or stops homing */
+static void ks_c5_constant(KSim *k, const char *name);  /* a constant of the dictionary's named C5_... */
+static void ks_c5_init(KSim *k);
+static void ks_c5_start(KSim *k);
+static void ks_c5_shutdown(KSim *k);
 
 /* ---- small things ---- */
 
@@ -640,6 +692,7 @@ static void ks_shutdown(KSim *k, const char *why)
         }
     }
     k->moves = 0;
+    ks_c5_shutdown(k);
     KS_SEND(k, KR_SHUTDOWN, (uint32_t)k->now, k->shutdown_id);
     ks_release(k);
 }
@@ -760,6 +813,13 @@ static void ks_obj_stop(KSim *k, KsObj *o)
         break;
     case KO_ZSTEP:
         ks_zs_stop(k, o);
+        break;
+    case KO_PWM:
+        o->u.pwm.pending = false;
+        o->u.pwm.value = o->u.pwm.def;
+        if (k->hw.pwm) {
+            k->hw.pwm(k->hw.opaque, o->u.pwm.pin, o->u.pwm.cycle, o->u.pwm.def, k->pwm_max);
+        }
         break;
     }
 }
@@ -1026,7 +1086,10 @@ static void ks_trsync_trigger_now(KSim *k, KsObj *ts, int reason);
 
 static void ks_step_make(KSim *k, KsObj *o)
 {
-    if (o->u.st.both) {
+    if (o->u.st.both && k->step_pulse) {
+        ks_pin_out(k, o->u.st.step_pin, 1);
+        ks_pin_out(k, o->u.st.step_pin, 0);
+    } else if (o->u.st.both) {
         ks_pin_out(k, o->u.st.step_pin, !k->pin_level[o->u.st.step_pin & 0xff]);
     } else {
         ks_pin_out(k, o->u.st.step_pin, !o->u.st.invert);
@@ -1288,10 +1351,18 @@ static void ks_trsync_trigger(KSim *k, const int64_t *a, const uint8_t *data, in
 
 /* ---- end switches ---- */
 
+/* an end switch's pin: a real one, or one the firmware makes itself (ks_c5_pin()) */
+static int ks_endstop_pin(KSim *k, int pin)
+{
+    int v = ks_c5_pin(k, pin);
+
+    return v >= 0 ? v : k->hw.pin_in(k->hw.opaque, pin);
+}
+
 static void ks_endstop_event(KSim *k, KsTimer *tm)
 {
     KsObj *o = tm->obj;
-    int val = k->hw.pin_in(k->hw.opaque, o->u.es.pin);
+    int val = ks_endstop_pin(k, o->u.es.pin);
 
     if (!o->u.es.over) {
         /* a look every rest_ticks */
@@ -1328,7 +1399,9 @@ static void ks_config_endstop(KSim *k, const int64_t *a, const uint8_t *data, in
     if (o) {
         o->tm.fn = ks_endstop_event;
         o->u.es.pin = a[1];
-        k->hw.pin_input(k->hw.opaque, a[1], !!a[2]);
+        if (ks_c5_pin(k, a[1]) < 0) {
+            k->hw.pin_input(k->hw.opaque, a[1], !!a[2]);
+        }
     }
 }
 
@@ -1342,6 +1415,7 @@ static void ks_endstop_home(KSim *k, const int64_t *a, const uint8_t *data, int 
     }
     ks_timer_del(k, &o->tm);
     o->u.es.homing = o->u.es.over = false;
+    ks_c5_endstop_home(k, a[3] != 0);
     if (!a[3]) {
         return;                         /* sample_count 0: homing is off */
     }
@@ -1363,7 +1437,7 @@ static void ks_endstop_query_state(KSim *k, const int64_t *a, const uint8_t *dat
     KsObj *o = ks_obj(k, a[0], KO_ENDSTOP);
 
     if (o) {
-        KS_SEND(k, KR_ENDSTOP_STATE, a[0], o->u.es.homing, (uint32_t)(o->tm.at ? o->tm.t : k->now), k->hw.pin_in(k->hw.opaque, o->u.es.pin));
+        KS_SEND(k, KR_ENDSTOP_STATE, a[0], o->u.es.homing, (uint32_t)(o->tm.at ? o->tm.t : k->now), ks_endstop_pin(k, o->u.es.pin));
     }
 }
 
@@ -2018,6 +2092,7 @@ static void ks_query_fancheck(KSim *k, const int64_t *a, const uint8_t *data, in
 
 #include "klipper_sim_prtouch.c.inc"
 #include "klipper_sim_kalico.c.inc"
+#include "klipper_sim_c5.c.inc"
 
 /* ---- the commands the engine has a model of: name, its arguments in the handler's order ('*': bytes, the place holds their count) ---- */
 
@@ -2082,6 +2157,7 @@ static const struct KsCmd {
     { "query_fancheck", "oid which_fan", ks_query_fancheck },
     KS_PRTOUCH_COMMANDS
     KS_KALICO_COMMANDS
+    KS_C5_COMMANDS
 };
 #define KS_NCMDS    ((int)(sizeof(ks_cmds) / sizeof(ks_cmds[0])))
 
@@ -2376,6 +2452,12 @@ static void ks_dict_leaf(void *ctx, int depth, char key[4][192], int index, cons
             k->freq = atof(text);
         } else if (!strcmp(key[1], "ADC_MAX")) {
             k->adc_max = atoi(text);
+        } else if (!strcmp(key[1], "PWM_MAX")) {
+            k->pwm_max = atoi(text);
+        } else if (!strcmp(key[1], "MCU")) {
+            snprintf(k->mcu, sizeof(k->mcu), "%s", text);
+        } else if (!strncmp(key[1], "C5_", 3)) {
+            ks_c5_constant(k, key[1]);
         } else if (!strcmp(key[1], "STEPPER_BOTH_EDGE") || !strcmp(key[1], "STEPPER_STEP_BOTH_EDGE")) {
             /* (the older name, Creality's; the newer, Kalico's and today's Klipper's - without it a
                step would be a whole pulse: two microsteps on a driver set to step on both edges) */
@@ -2522,6 +2604,7 @@ static KSim *ksim_new(const KsHw *hw, const char *chip, const char *json, size_t
         return NULL;
     }
     k->stats_tm.fn = ks_stats_event;
+    ks_c5_init(k);
     return k;
 }
 
@@ -2557,6 +2640,7 @@ static void ksim_restart(KSim *k, uint64_t now)
     if (k->rsp[KR_STATS].have) {
         ks_timer_set(k, &k->stats_tm, now + ks_us(k, 5e6));
     }
+    ks_c5_start(k);
     ksim_wake(k);
 }
 

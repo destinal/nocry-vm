@@ -875,6 +875,8 @@ static void test_probe_adc(void)
     CHECK(T.pin[80] == 1);
 }
 
+#include "klipper_sim_c5_test.c.inc"
+
 int main(void)
 {
     test_numbers();
@@ -890,6 +892,7 @@ int main(void)
     test_no_model();
     test_probe();
     test_probe_adc();
+    test_c5();
     printf("%d checks, %d failed\n", t_checks, t_failed);
     return t_failed != 0;
 }

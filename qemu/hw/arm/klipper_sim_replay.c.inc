@@ -72,6 +72,7 @@ static struct {
     uint32_t adc_next[KS_OIDS], adc_span[KS_OIDS];   /* each analogue input's last next_clock; first sample to last, ticks */
     bool adc_have[KS_OIDS];
     int tmc_asked[KS_OIDS];             /* how many exchanges each driver line has had */
+    int c5_tmc_asked, peeked;           /* the Creator 5's eBoard's drivers' wire; the mainboard's memory reads */
     double now_t;
     int differences;
 } R;
@@ -231,8 +232,11 @@ static void r_build_map(void)
         } else {
             continue;
         }
-        if (have && c > last + (uint64_t)(R.k->freq * 30)) {
-            continue;                   /* (a clock from before the last one, taken for one far ahead) */
+        if (have && c > last + (uint64_t)MIN(R.k->freq * 30, (double)(1u << 31))) {
+            /* (a clock from before the last one, taken for one far ahead - by more than half the
+               32-bit round: at 144 MHz and more, 30 s is a whole round, and such a clock moved the
+               map a round on: the Creator 5's chips) */
+            continue;
         }
         have = true;
         last = c;
@@ -361,6 +365,32 @@ static int r_tmc(void *o, int tx_pin, int rx_pin, const uint8_t *msg, int len, u
         }
     }
     return 0;
+}
+
+/* the Creator 5's eBoard's drivers' wire: the recorded answer (after the request's echo) */
+static int r_tmc_bus(void *o, int bus, const uint8_t *msg, int len, uint8_t answer[8])
+{
+    const RMsg *m;
+
+    while ((m = r_rec_nth(KR_C5_TMC, bus, R.c5_tmc_asked++))) {
+        if (len == 8 || m->dlen == 12) {
+            if (m->dlen != 12) {
+                return 0;
+            }
+            memcpy(answer, m->data + 4, 8);
+            return 8;
+        }
+    }
+    return 0;
+}
+
+/* a read of the chip's memory: what the recorded chip answered */
+static bool r_peek(void *o, uint32_t addr, int size, uint32_t *value)
+{
+    const RMsg *m = r_rec_nth(KR_DEBUG_RESULT, 0, R.peeked++);
+
+    *value = m ? r_val(m, "val") : 0;
+    return m != NULL;
 }
 
 /* the gauges at rest: an averaging ends, a stream of readings flows, nothing ever touches */
@@ -570,7 +600,8 @@ static void r_compare(void)
     static const char *by_clock[] = { "analog_in_state", "stats", "trsync_state", "clock", "uptime", "buttons_state", "counter_state", "adxl345_data", NULL };
     static const char *not_played[] = { "result_read_pres_prtouch", "result_run_pres_prtouch", "result_run_step_prtouch", "result_deal_avgs_prtouch",
                                         "fan_status", "buttons_state", "adxl345_data", "adxl345_status", "debug_prtouch", "result_read_swap_prtouch",
-                                        "counter_state", "endstop_state", "spi_transfer_response", "starting", NULL };
+                                        "counter_state", "endstop_state", "spi_transfer_response", "starting",
+                                        "sensor_bulk_data", "sensor_bulk_status", NULL };
     int id, oid, i;
 
     printf("%-34s %9s %9s\n", "message", "recorded", "replayed");
@@ -626,6 +657,11 @@ static void r_compare(void)
                     }
                     if (llabs(va - vb) * 100 > va + 100) {
                         r_differ("analog_in_state oid %d, report %d: value %d recorded, %d replayed", oid, i, (int)va, (int)vb);
+                        break;
+                    }
+                } else if (!strcmp(f->name, "c5_tmc_uart_response") || !strcmp(f->name, "debug_result")) {
+                    if (a->dlen != b->dlen || memcmp(a->data, b->data, a->dlen) || r_val(a, "val") != r_val(b, "val")) {
+                        r_differ("%s %d: other bytes", f->name, i);
                         break;
                     }
                 } else if (!strcmp(f->name, "tmcuart_response")) {
@@ -713,7 +749,8 @@ static char *r_read_file(const char *path, size_t *len)
 int main(int argc, char **argv)
 {
     static const uint8_t blob[32768];    /* identify's data is the firmware's: not what is compared (its offsets are) */
-    KsHw hw = { NULL, r_send, r_wake_at, r_pin_out, r_pin_input, r_pin_in, r_adc, r_tmc, NULL, r_gauge, NULL, r_restart, r_say };
+    KsHw hw = { NULL, r_send, r_wake_at, r_pin_out, r_pin_input, r_pin_in, r_adc, r_tmc, NULL, r_gauge, NULL, r_restart, r_say,
+                NULL, r_tmc_bus, NULL, r_peek };
     uint8_t buf[2][8192];
     int len[2] = { 0, 0 }, pass, moves = 1024, blob_len = sizeof(blob);
     size_t dict_len, tap_len;
