@@ -99,7 +99,7 @@
   "image": "flashforge-creator5",
   "data": {"partition": "mmcblk0p7", "overlay": "usr/data"},
   "networks": {"wifi": {"nic": "user"}},
-  "shell": {"uart": 3, "option": ""},
+  "shell": null,
   "adb": {"network": true, "guest_port": 5555, "arch": "mips"},
   "chips": {"bootloader": true, "writable": true}
  }
