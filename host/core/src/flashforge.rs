@@ -526,6 +526,74 @@ pub fn keep_machine(image: &Path, model: &Value) -> Result<Option<String>> {
     Ok(Some(was))
 }
 
+/// FlashForge's camera streamer on usershare (/usr/prog/mjpg-streamer): OpenCreator's
+/// 30-camera.sh changes into this folder before it starts either streamer.
+const MJPG_DIR: &str = "/mjpg-streamer";
+/// OpenCreator's choice of camera streamer, read at boot (userdata: /usr/data on the printer).
+const CAMERA_CONF: &str = "/opencreator/klipper/config/camera.conf";
+/// The line that chooses ustreamer, and why it was written.
+const USTREAMER_LINES: &str = "# scribbler: ustreamer, as this eMMC has no FlashForge mjpg_streamer (/usr/prog/mjpg-streamer)\nstreamer: ustreamer\n";
+
+/// `text` (camera.conf) choosing ustreamer: its streamer line put in its place, or added; None
+/// where it chooses ustreamer already.
+fn with_ustreamer(text: &str) -> Option<String> {
+    let streamer = |l: &str| {
+        let l = l.trim_start();
+        let rest = l.strip_prefix("streamer")?.trim_start();
+        let v = rest.strip_prefix([':', '='])?.trim_start();
+        Some(v.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>())
+    };
+    match text.lines().find_map(streamer) {
+        Some(v) if v == "ustreamer" => None,
+        Some(_) => {
+            let mut out = String::new();
+            let mut done = false;
+            for line in text.split_inclusive('\n') {
+                if !done && streamer(line).is_some() {
+                    done = true;
+                    out.push_str(USTREAMER_LINES);
+                } else {
+                    out.push_str(line);
+                }
+            }
+            Some(out)
+        }
+        None if text.is_empty() => Some(format!("# Camera streamer, read at boot: mjpg_streamer, or ustreamer (experimental)\n{USTREAMER_LINES}")),
+        None => Some(format!("{}{}{USTREAMER_LINES}", text, if text.ends_with('\n') { "" } else { "\n" })),
+    }
+}
+
+/// A workaround for an eMMC without FlashForge's camera streamer (one put together from public
+/// parts; a printer that ran FlashForge's firmware has it): OpenCreator's 30-camera.sh `cd`s to
+/// /usr/prog/mjpg-streamer first and ends where it is missing - even with ustreamer chosen - and
+/// mjpg_streamer is not there to run. So, only where OpenCreator is installed and
+/// /usr/prog/mjpg-streamer/mjpg_streamer is missing: the folder made (empty) and camera.conf
+/// set to ustreamer, which OpenCreator then fetches (its pinned build) and starts with
+/// --allow-origin='*' for Fluidd. Before each start, while off. What was done, in words.
+pub fn camera_without_mjpg(image: &Path) -> Result<Option<String>> {
+    let Some(data) = disk::Fs::open(image, "userdata") else { return Ok(None) };
+    data.settle()?;
+    let conf_dir = CAMERA_CONF.rsplit_once('/').map(|(d, _)| d).unwrap_or("/");
+    if !data.list(conf_dir).iter().any(|e| e.name == "printer.cfg") {
+        return Ok(None); // OpenCreator is not installed
+    }
+    let prog = disk::Fs::open(image, "usershare").ok_or_else(|| anyhow!("the eMMC has no usershare partition"))?;
+    prog.settle()?;
+    if prog.list(MJPG_DIR).iter().any(|e| e.name == "mjpg_streamer") {
+        return Ok(None);
+    }
+    let mut did = Vec::new();
+    if !prog.list("/").iter().any(|e| e.name == MJPG_DIR.trim_start_matches('/') && e.dir) {
+        prog.mkdirs(MJPG_DIR)?;
+        did.push("/usr/prog/mjpg-streamer made (empty: OpenCreator's camera start-up goes into it first)");
+    }
+    if let Some(text) = with_ustreamer(&String::from_utf8_lossy(&data.read(CAMERA_CONF))) {
+        put_text(&data, CAMERA_CONF, &text, "0100644")?;
+        did.push("camera.conf: streamer ustreamer (OpenCreator fetches it at boot)");
+    }
+    Ok((!did.is_empty()).then(|| format!("camera: this eMMC has no FlashForge mjpg_streamer - {}", did.join("; "))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,5 +696,19 @@ mod tests {
         assert_eq!(with_machine("  MACHINE=Creator5 # x\nMACHINE=Other\n", "Creator5Pro").unwrap(), "  MACHINE=Creator5Pro # x\nMACHINE=Other\n");
         assert_eq!(with_machine("X=1\n", "Creator5"), None);
         assert_eq!(with_machine("", "Creator5"), None);
+    }
+
+    #[test]
+    fn camera_conf_chooses_ustreamer() {
+        let oc = "# Camera streamer, read at boot: mjpg_streamer, or ustreamer (experimental)\nstreamer: mjpg_streamer\n";
+        let new = with_ustreamer(oc).unwrap();
+        assert_eq!(new, format!("# Camera streamer, read at boot: mjpg_streamer, or ustreamer (experimental)\n{USTREAMER_LINES}"));
+        assert_eq!(with_ustreamer(&new), None);
+        assert_eq!(with_ustreamer("streamer = ustreamer\n"), None);
+        assert!(with_ustreamer("").unwrap().ends_with("streamer: ustreamer\n"));
+        assert_eq!(with_ustreamer("# mine").unwrap(), format!("# mine\n{USTREAMER_LINES}"));
+        // what OpenCreator's sed reads from it: the first streamer line
+        let first = with_ustreamer("streamer: mjpg_streamer\nstreamer: other\n").unwrap();
+        assert_eq!(first.lines().find(|l| l.starts_with("streamer")), Some("streamer: ustreamer"));
     }
 }

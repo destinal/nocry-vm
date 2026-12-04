@@ -605,7 +605,8 @@ impl Machine {
             }
         }
         // a Creator 5 (Pro): FlashForge's start-up names the model chosen here, as OpenCreator
-        // picks its Klipper configuration by it at each boot (`flashforge`; only while it is off)
+        // picks its Klipper configuration by it at each boot; OpenCreator's camera where the eMMC
+        // has no FlashForge mjpg_streamer (`flashforge`; only while it is off: before it boots)
         if self.board().is_ok_and(|b| b.image_kind() == crate::flashforge::KIND) && !self.running() {
             let model = self.model();
             match crate::flashforge::keep_machine(&self.image(), &model) {
@@ -614,6 +615,11 @@ impl Machine {
                                           crate::flashforge::machine_value(&model), model["name"].as_str().unwrap_or("Creator 5")),
                 Ok(None) => {}
                 Err(e) => eprintln!("model: FlashForge's start-up could not be checked ({e:#}): OpenCreator follows what it says"),
+            }
+            match crate::flashforge::camera_without_mjpg(&self.image()) {
+                Ok(Some(said)) => println!("{said}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("camera: OpenCreator's streamer set-up could not be checked ({e:#})"),
             }
         }
         if self.config_volume().is_none() && !self.running() {
