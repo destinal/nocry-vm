@@ -61,6 +61,8 @@ pub fn can_simulate(chip: &Value) -> Result<(), String> {
     let name = chip["name"].as_str().unwrap_or("?");
     let family = chip["family"].as_str().unwrap_or("");
     let serial = chip["serial"].as_str().unwrap_or("");
+    // the Creator 5's four (Kalico's builds): its GD32H737 mainboard, N32G455 eBoard and heaterBoard, N32G430 levelBoard
+    let creator5 = matches!(family, "n32g455" | "n32g430") || (family == "gd32h737" && chip["board"] == "creator5");
     // chips on USB alone (klipper_sim_usb.c.inc): the SV08's STM32F103s, the U1's AT32F415 heads
     // (as runner.rs tells a chip on USB: ttyACM<n>, udev's by-id name, or by the port it is in)
     let on_usb = serial.strip_prefix("/dev/ttyACM").is_some_and(|n| n.parse::<u32>().is_ok()) || serial.starts_with("/dev/serial/by-id/usb-")
@@ -69,8 +71,8 @@ pub fn can_simulate(chip: &Value) -> Result<(), String> {
         if !on_usb {
             return Err(format!("chip \"{name}\" ({family}) is not on USB: only on its USB port can it be simulated yet"));
         }
-    } else if !matches!(family, "gd32f303" | "gd32e230") {
-        return Err(format!("chip \"{name}\" ({family}) has no simulated model yet: the GD32F303 and GD32E230 chips of Creality's Klipper printers have, and the STM32F103 and AT32F415 on USB"));
+    } else if !matches!(family, "gd32f303" | "gd32e230") && !creator5 {
+        return Err(format!("chip \"{name}\" ({family}) has no simulated model yet: the GD32F303 and GD32E230 chips of Creality's Klipper printers have, the Creator 5's, and the STM32F103 and AT32F415 on USB"));
     } else if !serial.starts_with("/dev/ttyS") {
         return Err(format!("chip \"{name}\" is not on one of the board's serial ports: only those can be simulated yet"));
     }

@@ -48,6 +48,7 @@ typedef struct SimChip {
     QEMUTimer *usb_timer;
     /* a chip whose line is a CAN bus (an attached toolhead board, can=): Klipper's framing (klipper_sim_can.c.inc) */
     KsCan *can;
+    bool stage;                         /* an N32's boot stage has the line until it jumps (klipper_sim_c5_board.c.inc) */
 } SimChip;
 
 static uint64_t sim_clock(SimChip *c, int64_t ns)
@@ -59,6 +60,8 @@ static int64_t sim_ns(SimChip *c, uint64_t clock)
 {
     return c->t0 + muldiv64_round_up(clock, NANOSECONDS_PER_SECOND, (uint32_t)c->k->freq);
 }
+
+static bool sim_c5_stage_open(SimChip *c);
 
 static void sim_send(void *opaque, const uint8_t *buf, int len)
 {
@@ -77,6 +80,9 @@ static void sim_send(void *opaque, const uint8_t *buf, int len)
         }
         kscan_send(c->can, buf, len);
         return;
+    }
+    if (c->stage && sim_c5_stage_open(c)) {
+        return;                         /* the boot stage has the line: the program has not begun */
     }
     gd32_sim_send(c->mcu, buf, len);
 }
@@ -203,12 +209,17 @@ static int sim_pin_in(void *opaque, int pin)
 }
 
 /* the converter's input on a pin: PA0-7 are inputs 0-7, PB0-1 8 and 9, PC0-5 10 to 15; the chip's own temperature 16 */
+static int sim_c5_adc_channel(SimChip *c, int pin);
+
 static unsigned sim_adc(void *opaque, int pin)
 {
     SimChip *c = opaque;
     BoardState *s = c->board;
-    int port = pin / 16, n = pin % 16, channel = -1;
+    int port = pin / 16, n = pin % 16, channel = sim_c5_adc_channel(c, pin);
 
+    if (channel >= 0) {
+        return channel < 1000 ? board_adc_read(&s->link[s->chip], channel) : 0;
+    }
     if (pin == ks_pin_number(c->k, "ADC_TEMPERATURE", 15)) {
         channel = 16;
     } else if (port == 0 && n < 8) {
@@ -383,6 +394,11 @@ static void sim_rx(void *board, const uint8_t *buf, int size)
     McuLink *l = board;
     SimChip *c = l->board->sim;
 
+    if (c->stage) {
+        /* the boot stage has jumped to the program: it starts now, its clock at 0 */
+        c->stage = false;
+        sim_restart_now(c);
+    }
     ksim_rx(c->k, buf, size, sim_clock(c, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)));
 }
 
@@ -479,6 +495,8 @@ static void sim_chip_reset(void *opaque)
     sim_restart(opaque);
 }
 
+#include "klipper_sim_c5_board.c.inc"
+
 static void sim_chip_init(BoardState *s)
 {
     static const KsHw hw = {
@@ -498,14 +516,15 @@ static void sim_chip_init(BoardState *s)
     bool on_can = s->can_id && *s->can_id;
     bool on_usb = (s->d->stm32[s->chip] || s->d->at32[s->chip] == AT32_F415) && !on_can;
 
-    if ((s->d->at32[s->chip] && !on_usb) || s->d->family[s->chip] == GD32_H737) {
-        error_report("sim: chip \"%s\" is of a kind that has no simulated model yet (the K1 family's chips have, and those on USB)", name);
+    if ((s->d->at32[s->chip] && !on_usb) || (s->d->family[s->chip] == GD32_H737 && !s->d->creator5[s->chip])) {
+        error_report("sim: chip \"%s\" is of a kind that has no simulated model yet (the K1 family's chips have, those on USB and the Creator 5's)", name);
         exit(1);
     }
     if (!g_file_get_contents(s->sim_fw, &fw, &fw_len, &err)) {
         error_report("sim: the firmware of chip \"%s\", whose dictionary a simulated chip gives out, cannot be read: %s", name, err->message);
         exit(1);
     }
+    sim_c5_firmware(&fw, &fw_len);      /* (a .hex: its image) */
     json = sim_find_dictionary((const uint8_t *)fw, fw_len, &json_len, &at, &zlen);
     if (!json) {
         error_report("sim: no Klipper dictionary in %s: chip \"%s\" cannot be simulated (emulate it)", s->sim_fw, name);
@@ -534,7 +553,9 @@ static void sim_chip_init(BoardState *s)
         c->as_firmware = true;
     }
     mine.opaque = c;
-    c->k = ksim_new(&mine, name, more ?: json, strlen(more ?: json), c->blob, c->blob_len, sim_move_count(c->mcu_name, c->version, name));
+    sim_c5_init(c, &mine);
+    c->k = ksim_new(&mine, name, more ?: json, strlen(more ?: json), c->blob, c->blob_len,
+                    sim_c5_move_count(c->mcu_name) ?: sim_move_count(c->mcu_name, c->version, name));
     g_free(json);
     if (!c->k) {
         error_report("sim: the dictionary in %s is not one a simulated chip can speak by (no CLOCK_FREQ, or no identify)", s->sim_fw);
