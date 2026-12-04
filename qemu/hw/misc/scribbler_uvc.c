@@ -33,6 +33,9 @@
  * identity (generic | creality | flashforge: what a maker's own software looks for, below).
  * QOM "status": a JSON object (streaming, format, size, rate, counts, the USB address).
  *
+ * The camera is also a function that other devices hold (scribbler_uvc.h: UvcCam): the
+ * experimental scribbler-composite (scribbler_composite.c) puts it beside a card reader.
+ *
  * Stand-alone test of the descriptors, the PROBE/COMMIT negotiation and the payload framing:
  *   cc -DSCRIBBLER_UVC_TEST -o /tmp/uvc scribbler_uvc.c && /tmp/uvc
  *
@@ -50,6 +53,7 @@
 #include "chardev/char-fe.h"
 #include "qemu/module.h"
 #include "qom/object.h"
+#include "scribbler_uvc.h"
 #else
 #include <stdbool.h>
 #include <stdint.h>
@@ -491,13 +495,16 @@ typedef struct UvcFrame {
     uint32_t len;
 } UvcFrame;
 
-struct UvcState {
-    USBDevice dev;
-    CharFrontend chr;
-    char *res;
-    uint32_t fps;
-    char *transfer;
-    char *identity;
+/*
+ * The camera as a USB function (scribbler_uvc.h): its interfaces (an association of VideoControl
+ * vc_if and VideoStreaming vc_if + 1) and its streaming endpoint ep in a device of its own
+ * (scribbler-uvc, below: interfaces 0 and 1, endpoint 1) or in a device of several functions
+ * (scribbler_composite.c).
+ */
+struct UvcCam {
+    USBDevice *dev;                 /* the device it is a function of */
+    CharFrontend *chr;              /* to the run process (the device's chardev property) */
+    int vc_if, ep;
     bool creality;
     bool flashforge;
 
@@ -508,9 +515,6 @@ struct UvcState {
     USBDescIface ifs_full[3], ifs_high[3];
     USBDescEndpoint ep_full, ep_high;
     USBDescIfaceAssoc iad_full, iad_high;
-    USBDescConfig conf_full, conf_high;
-    USBDescDevice dev_full, dev_high;
-    USBDesc desc;
 
     UvcParams probe, commit;
     bool committed;
@@ -537,10 +541,7 @@ struct UvcState {
     uint64_t n_requests, n_new, n_same, n_none, n_sent, n_bytes, n_starts;
 };
 
-#define TYPE_SCRIBBLER_UVC "scribbler-uvc"
-OBJECT_DECLARE_SIMPLE_TYPE(UvcState, SCRIBBLER_UVC)
-
-enum { STR_MANUFACTURER = 1, STR_PRODUCT, STR_SERIALNUMBER, STR_VC, STR_VS };
+enum { STR_MANUFACTURER = UVC_STR_MANUFACTURER, STR_PRODUCT, STR_SERIALNUMBER, STR_VC, STR_VS };
 
 static const USBDescStrings uvc_strings = {
     [STR_MANUFACTURER] = "scribbler",
@@ -575,30 +576,30 @@ static const USBDescStrings uvc_strings_creality = {
     [STR_VS] = "Video Streaming",
 };
 
-static bool uvc_high(UvcState *s)
+static bool uvc_high(UvcCam *s)
 {
-    return s->dev.speed == USB_SPEED_HIGH;
+    return s->dev->speed == USB_SPEED_HIGH;
 }
 
-static uint32_t uvc_mps(UvcState *s)
+static uint32_t uvc_mps(UvcCam *s)
 {
     return s->conf.iso ? uvc_payload(&s->conf, uvc_high(s)) : (uvc_high(s) ? 512 : 64);
 }
 
-static int64_t uvc_interval_ns(UvcState *s)
+static int64_t uvc_interval_ns(UvcCam *s)
 {
     return (int64_t)(s->committed ? s->commit.interval : s->conf.def_interval) * 100;
 }
 
-static void uvc_say(UvcState *s, const char *text)
+static void uvc_say(UvcCam *s, const char *text)
 {
     if (s->connected) {
-        qemu_chr_fe_write_all(&s->chr, (const uint8_t *)text, strlen(text));
+        qemu_chr_fe_write_all(s->chr, (const uint8_t *)text, strlen(text));
     }
 }
 
 /* Asks the run process for the next picture, if it has none to give yet. */
-static void uvc_ask(UvcState *s)
+static void uvc_ask(UvcCam *s)
 {
     const UvcParams *v = s->committed ? &s->commit : &s->probe;
     char t[96];
@@ -613,7 +614,7 @@ static void uvc_ask(UvcState *s)
     uvc_say(s, t);
 }
 
-static void uvc_stop(UvcState *s, const char *why)
+static void uvc_stop(UvcCam *s, const char *why)
 {
     if (s->active) {
         s->active = false;
@@ -624,7 +625,7 @@ static void uvc_stop(UvcState *s, const char *why)
     s->tx.busy = false;
 }
 
-static void uvc_complete_held(UvcState *s)
+static void uvc_complete_held(UvcCam *s)
 {
     USBPacket *p = s->held;
     uint8_t buf[UVC_BULK_PAYLOAD];
@@ -638,13 +639,13 @@ static void uvc_complete_held(UvcState *s)
     s->n_bytes += n;
     p->status = USB_RET_SUCCESS;
     s->held = NULL;
-    usb_packet_complete(&s->dev, p);
+    usb_packet_complete(s->dev, p);
 }
 
 /* Once a frame interval while the guest reads: the next frame onto the wire, the next asked for. */
 static void uvc_tick(void *opaque)
 {
-    UvcState *s = opaque;
+    UvcCam *s = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), iv = uvc_interval_ns(s);
 
     if (!s->active) {
@@ -671,7 +672,7 @@ static void uvc_tick(void *opaque)
     timer_mod(s->tick, now + iv);
 }
 
-static void uvc_start(UvcState *s)
+static void uvc_start(UvcCam *s)
 {
     if (s->active) {
         return;
@@ -690,7 +691,7 @@ static int uvc_can_receive(void *opaque)
     return 65536;
 }
 
-static void uvc_got_line(UvcState *s)
+static void uvc_got_line(UvcCam *s)
 {
     unsigned long len;
 
@@ -714,7 +715,7 @@ static void uvc_got_line(UvcState *s)
 
 static void uvc_receive(void *opaque, const uint8_t *buf, int size)
 {
-    UvcState *s = opaque;
+    UvcCam *s = opaque;
 
     while (size > 0) {
         if (s->in_frame) {
@@ -748,10 +749,10 @@ static void uvc_receive(void *opaque, const uint8_t *buf, int size)
 
 static void uvc_event(void *opaque, QEMUChrEvent event)
 {
-    UvcState *s = opaque;
+    UvcCam *s = opaque;
 
     if (event == CHR_EVENT_OPENED) {
-        g_autofree char *hello = g_strdup_printf("hello %s\n", DEVICE(s)->id ? DEVICE(s)->id : "camera");
+        g_autofree char *hello = g_strdup_printf("hello %s\n", DEVICE(s->dev)->id ? DEVICE(s->dev)->id : "camera");
 
         s->connected = true;
         s->asked = false;
@@ -765,23 +766,19 @@ static void uvc_event(void *opaque, QEMUChrEvent event)
     }
 }
 
-/* ---- USB ---- */
+/* ---- USB: the camera's part of its device's handlers (scribbler_uvc.h) ---- */
 
-static void uvc_handle_reset(USBDevice *dev)
+void uvc_cam_reset(UvcCam *s)
 {
-    UvcState *s = SCRIBBLER_UVC(dev);
-
     uvc_stop(s, "reset");
     uvc_params_default(&s->conf, &s->probe);
     s->commit = s->probe;
     s->committed = false;
 }
 
-static void uvc_set_interface(USBDevice *dev, int iface, int alt_old, int alt_new)
+void uvc_cam_set_interface(UvcCam *s, int iface, int alt_new)
 {
-    UvcState *s = SCRIBBLER_UVC(dev);
-
-    if (iface != 1) {
+    if (iface != s->vc_if + 1) {
         return;
     }
     if (s->conf.iso && alt_new > 0) {
@@ -791,28 +788,28 @@ static void uvc_set_interface(USBDevice *dev, int iface, int alt_old, int alt_ne
     }
 }
 
-static void uvc_handle_control(USBDevice *dev, USBPacket *p, int request, int value, int index, int length, uint8_t *data)
+bool uvc_cam_control(UvcCam *s, USBPacket *p, int request, int value, int index, int length, uint8_t *data)
 {
-    UvcState *s = SCRIBBLER_UVC(dev);
     int req = request & 0xff, sel = value >> 8;
+    bool cls = (request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN) || (request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE);
 
-    if (usb_desc_handle_control(dev, p, request, value, index, length, data) >= 0) {
-        return;
-    }
-    if (request == (EndpointOutRequest | USB_REQ_CLEAR_FEATURE) && value == 0 && (index & 0x8f) == (USB_DIR_IN | 1)) {
+    if (request == (EndpointOutRequest | USB_REQ_CLEAR_FEATURE) && value == 0 && (index & 0x8f) == (USB_DIR_IN | s->ep)) {
         uvc_stop(s, "the guest stopped the stream");        /* uvcvideo's STREAMOFF in bulk mode */
-        return;
+        return true;
     }
-    if (s->creality && (request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN) && (index & 0xff) == 0 && (index >> 8) == UVC_XU_ID) {
+    if (!cls || ((index & 0xff) != s->vc_if && (index & 0xff) != s->vc_if + 1)) {
+        return false;                       /* not the camera's */
+    }
+    if (s->creality && (request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN) && (index & 0xff) == s->vc_if && (index >> 8) == UVC_XU_ID) {
         int n = uvc_xu_request(req, sel, data, length);
 
         if (n >= 0) {
             p->actual_length = n;
-            return;
+            return true;
         }
     }
-    if ((request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN) || (request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE)) {
-        if ((index & 0xff) == 1 && (sel == VS_PROBE_CONTROL || sel == VS_COMMIT_CONTROL)) {
+    if (cls) {
+        if ((index & 0xff) == s->vc_if + 1 && (sel == VS_PROBE_CONTROL || sel == VS_COMMIT_CONTROL)) {
             UvcParams v;
 
             switch (req) {
@@ -833,7 +830,7 @@ static void uvc_handle_control(USBDevice *dev, USBPacket *p, int request, int va
                     s->ready = (UvcFrame) { 0 };
                 }
                 p->actual_length = 0;
-                return;
+                return true;
             case UVC_GET_CUR:
             case UVC_GET_MIN:
             case UVC_GET_MAX:
@@ -851,28 +848,28 @@ static void uvc_handle_control(USBDevice *dev, USBPacket *p, int request, int va
                 }
                 uvc_probe_write(&s->conf, &v, uvc_high(s), data);
                 p->actual_length = MIN(length, UVC_PROBE_LEN);
-                return;
+                return true;
             case UVC_GET_LEN:
                 put16(data, UVC_PROBE_LEN);
                 p->actual_length = MIN(length, 2);
-                return;
+                return true;
             case UVC_GET_INFO:
                 data[0] = 3;        /* GET and SET */
                 p->actual_length = MIN(length, 1);
-                return;
+                return true;
             }
         }
     }
     p->status = USB_RET_STALL;
+    return true;
 }
 
-static void uvc_handle_data(USBDevice *dev, USBPacket *p)
+void uvc_cam_data(UvcCam *s, USBPacket *p)
 {
-    UvcState *s = SCRIBBLER_UVC(dev);
     uint8_t buf[UVC_BULK_PAYLOAD];
     uint32_t n;
 
-    if (p->pid != USB_TOKEN_IN || p->ep->nr != 1) {
+    if (p->pid != USB_TOKEN_IN || p->ep->nr != s->ep) {
         p->status = USB_RET_STALL;
         return;
     }
@@ -904,18 +901,15 @@ static void uvc_handle_data(USBDevice *dev, USBPacket *p)
     p->status = USB_RET_ASYNC;
 }
 
-static void uvc_cancel_packet(USBDevice *dev, USBPacket *p)
+void uvc_cam_cancel(UvcCam *s, USBPacket *p)
 {
-    UvcState *s = SCRIBBLER_UVC(dev);
-
     if (s->held == p) {
         s->held = NULL;
     }
 }
 
-static char *uvc_get_status(Object *obj, Error **errp)
+char *uvc_cam_status(UvcCam *s)
 {
-    UvcState *s = SCRIBBLER_UVC(obj);
     const UvcParams *v = s->committed ? &s->commit : &s->probe;
 
     return g_strdup_printf("{\"streaming\": %s, \"format\": \"%s\", \"width\": %u, \"height\": %u, \"fps\": %.2f, \"transfer\": \"%s\", "
@@ -924,10 +918,10 @@ static char *uvc_get_status(Object *obj, Error **errp)
                            ", \"last_frame\": %u, \"note\": \"%s\", \"address\": %d}",
                            s->active ? "true" : "false", v->format == 1 ? "mjpeg" : "yuyv", s->conf.sizes[v->size].w, s->conf.sizes[v->size].h,
                            1e7 / v->interval, s->conf.iso ? "iso" : "bulk", uvc_high(s) ? 480 : 12, s->connected ? "true" : "false",
-                           s->n_requests, s->n_new, s->n_same, s->n_none, s->n_sent, s->n_bytes, s->n_starts, s->sending.len, s->note, s->dev.addr);
+                           s->n_requests, s->n_new, s->n_same, s->n_none, s->n_sent, s->n_bytes, s->n_starts, s->sending.len, s->note, s->dev->addr);
 }
 
-static void uvc_make_desc(UvcState *s)
+static void uvc_make_desc(UvcCam *s)
 {
     int at[UVC_MAX_DESCS], n, i, k;
     const bool iso = s->conf.iso;
@@ -937,12 +931,14 @@ static void uvc_make_desc(UvcState *s)
         s->vc_other[i] = (USBDescOther) { .data = s->vc_buf + at[i] };
     }
     k = n;
+    s->vc_buf[12] = s->vc_if + 1;           /* the header's streaming interface (made for interface 1) */
     uvc_vs_descs(&s->conf, s->vs_buf, at, &n);
     assert(n <= UVC_MAX_DESCS);
+    s->vs_buf[6] = USB_DIR_IN | s->ep;      /* the input header's endpoint (made for endpoint 1): uvcvideo streams from it */
     for (i = 0; i < n; i++) {
         s->vs_other[i] = (USBDescOther) { .data = s->vs_buf + at[i] };
     }
-    s->ep_full = (USBDescEndpoint) { .bEndpointAddress = USB_DIR_IN | 1,
+    s->ep_full = (USBDescEndpoint) { .bEndpointAddress = USB_DIR_IN | s->ep,
                                      .bmAttributes = iso ? (USB_ENDPOINT_XFER_ISOC | 0x04) : USB_ENDPOINT_XFER_BULK,
                                      .wMaxPacketSize = iso ? UVC_ISO_FS : 64, .bInterval = iso ? 1 : 0 };
     s->ep_high = s->ep_full;
@@ -951,72 +947,169 @@ static void uvc_make_desc(UvcState *s)
         USBDescIface *f = i ? s->ifs_high : s->ifs_full;
         USBDescEndpoint *ep = i ? &s->ep_high : &s->ep_full;
 
-        f[0] = (USBDescIface) { .bInterfaceNumber = 0, .bInterfaceClass = UVC_CLASS_VIDEO, .bInterfaceSubClass = 1,
+        f[0] = (USBDescIface) { .bInterfaceNumber = s->vc_if, .bInterfaceClass = UVC_CLASS_VIDEO, .bInterfaceSubClass = 1,
                                 .iInterface = STR_VC, .ndesc = k, .descs = s->vc_other };
-        f[1] = (USBDescIface) { .bInterfaceNumber = 1, .bInterfaceClass = UVC_CLASS_VIDEO, .bInterfaceSubClass = 2,
+        f[1] = (USBDescIface) { .bInterfaceNumber = s->vc_if + 1, .bInterfaceClass = UVC_CLASS_VIDEO, .bInterfaceSubClass = 2,
                                 .iInterface = STR_VS, .ndesc = n, .descs = s->vs_other,
                                 .bNumEndpoints = iso ? 0 : 1, .eps = iso ? NULL : ep };
-        f[2] = (USBDescIface) { .bInterfaceNumber = 1, .bAlternateSetting = 1, .bInterfaceClass = UVC_CLASS_VIDEO,
+        f[2] = (USBDescIface) { .bInterfaceNumber = s->vc_if + 1, .bAlternateSetting = 1, .bInterfaceClass = UVC_CLASS_VIDEO,
                                 .bInterfaceSubClass = 2, .iInterface = STR_VS, .bNumEndpoints = 1, .eps = ep };
     }
-    s->iad_full = (USBDescIfaceAssoc) { .bFirstInterface = 0, .bInterfaceCount = 2, .bFunctionClass = UVC_CLASS_VIDEO,
+    s->iad_full = (USBDescIfaceAssoc) { .bFirstInterface = s->vc_if, .bInterfaceCount = 2, .bFunctionClass = UVC_CLASS_VIDEO,
                                         .bFunctionSubClass = 3, .iFunction = STR_PRODUCT, .nif = iso ? 3 : 2, .ifs = s->ifs_full };
     s->iad_high = s->iad_full;
     s->iad_high.ifs = s->ifs_high;
+}
+
+UvcCam *uvc_cam_new(USBDevice *dev, CharFrontend *chr, const char *res, uint32_t fps, const char *transfer,
+                    const char *identity, int vc_if, int ep, Error **errp)
+{
+    UvcCam *s;
+    char err[128];
+    bool iso;
+
+    if (identity && strcmp(identity, "generic") && strcmp(identity, "creality") && strcmp(identity, "flashforge")) {
+        error_setg(errp, "identity: generic, creality or flashforge, not \"%s\"", identity);
+        return NULL;
+    }
+    if (transfer && strcmp(transfer, "bulk") && strcmp(transfer, "iso")) {
+        error_setg(errp, "transfer: bulk or iso, not \"%s\"", transfer);
+        return NULL;
+    }
+    s = g_new0(UvcCam, 1);
+    s->dev = dev;
+    s->chr = chr;
+    s->vc_if = vc_if;
+    s->ep = ep;
+    s->creality = identity && !strcmp(identity, "creality");
+    s->flashforge = identity && !strcmp(identity, "flashforge");
+    iso = transfer && !strcmp(transfer, "iso");
+    if (!uvc_conf_make(&s->conf, res, fps, iso, err, sizeof(err))) {
+        error_setg(errp, "%s", err);
+        g_free(s);
+        return NULL;
+    }
+    uvc_make_desc(s);
+    s->tick = timer_new_ns(QEMU_CLOCK_VIRTUAL, uvc_tick, s);
+    qemu_chr_fe_set_handlers(s->chr, uvc_can_receive, uvc_receive, uvc_event, NULL, s, NULL, true);
+    uvc_cam_reset(s);
+    return s;
+}
+
+void uvc_cam_free(UvcCam *s)
+{
+    if (!s) {
+        return;
+    }
+    uvc_stop(s, "pulled out");
+    timer_free(s->tick);
+    qemu_chr_fe_deinit(s->chr, false);
+    g_free(s->sending.data);
+    g_free(s->ready.data);
+    g_free(s->rx.data);
+    g_free(s);
+}
+
+const USBDescIfaceAssoc *uvc_cam_iad(UvcCam *s, bool high)
+{
+    return high ? &s->iad_high : &s->iad_full;
+}
+
+const char * const *uvc_cam_strings(UvcCam *s)
+{
+    return s->creality ? uvc_strings_creality : s->flashforge ? uvc_strings_flashforge : uvc_strings;
+}
+
+bool uvc_cam_iso(UvcCam *s)
+{
+    return s->conf.iso;
+}
+
+/* ---- scribbler-uvc: the camera as a device of its own (interfaces 0 and 1, endpoint 1 IN) ---- */
+
+struct UvcState {
+    USBDevice dev;
+    CharFrontend chr;
+    char *res;
+    uint32_t fps;
+    char *transfer;
+    char *identity;
+    UvcCam *cam;
+    USBDescConfig conf_full, conf_high;
+    USBDescDevice dev_full, dev_high;
+    USBDesc desc;
+};
+
+#define TYPE_SCRIBBLER_UVC "scribbler-uvc"
+OBJECT_DECLARE_SIMPLE_TYPE(UvcState, SCRIBBLER_UVC)
+
+static void uvc_handle_reset(USBDevice *dev)
+{
+    uvc_cam_reset(SCRIBBLER_UVC(dev)->cam);
+}
+
+static void uvc_set_interface(USBDevice *dev, int iface, int alt_old, int alt_new)
+{
+    uvc_cam_set_interface(SCRIBBLER_UVC(dev)->cam, iface, alt_new);
+}
+
+static void uvc_handle_control(USBDevice *dev, USBPacket *p, int request, int value, int index, int length, uint8_t *data)
+{
+    if (usb_desc_handle_control(dev, p, request, value, index, length, data) >= 0) {
+        return;
+    }
+    if (!uvc_cam_control(SCRIBBLER_UVC(dev)->cam, p, request, value, index, length, data)) {
+        p->status = USB_RET_STALL;
+    }
+}
+
+static void uvc_handle_data(USBDevice *dev, USBPacket *p)
+{
+    uvc_cam_data(SCRIBBLER_UVC(dev)->cam, p);
+}
+
+static void uvc_cancel_packet(USBDevice *dev, USBPacket *p)
+{
+    uvc_cam_cancel(SCRIBBLER_UVC(dev)->cam, p);
+}
+
+static char *uvc_get_status(Object *obj, Error **errp)
+{
+    UvcState *s = SCRIBBLER_UVC(obj);
+
+    return s->cam ? uvc_cam_status(s->cam) : g_strdup("{}");
+}
+
+static void uvc_realize(USBDevice *dev, Error **errp)
+{
+    UvcState *s = SCRIBBLER_UVC(dev);
+
+    s->cam = uvc_cam_new(dev, &s->chr, s->res, s->fps, s->transfer, s->identity, 0, 1, errp);
+    if (!s->cam) {
+        return;
+    }
     s->conf_full = (USBDescConfig) { .bNumInterfaces = 2, .bConfigurationValue = 1, .bmAttributes = USB_CFG_ATT_ONE,
-                                     .bMaxPower = 250, .nif_groups = 1, .if_groups = &s->iad_full };
+                                     .bMaxPower = 250, .nif_groups = 1, .if_groups = uvc_cam_iad(s->cam, false) };
     s->conf_high = s->conf_full;
-    s->conf_high.if_groups = &s->iad_high;
+    s->conf_high.if_groups = uvc_cam_iad(s->cam, true);
     s->dev_full = (USBDescDevice) { .bcdUSB = 0x0200, .bDeviceClass = UVC_CLASS_MISC, .bDeviceSubClass = 2,
                                     .bDeviceProtocol = 1, .bMaxPacketSize0 = 64, .bNumConfigurations = 1, .confs = &s->conf_full };
     s->dev_high = s->dev_full;
     s->dev_high.confs = &s->conf_high;
     s->desc = (USBDesc) { .id = { .idVendor = 0x1d6b, .idProduct = 0x0102, .bcdDevice = 0x0100,
                                   .iManufacturer = STR_MANUFACTURER, .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIALNUMBER },
-                          .full = &s->dev_full, .high = &s->dev_high, .str = s->creality ? uvc_strings_creality : s->flashforge ? uvc_strings_flashforge : uvc_strings };
-}
-
-static void uvc_realize(USBDevice *dev, Error **errp)
-{
-    UvcState *s = SCRIBBLER_UVC(dev);
-    char err[128];
-    bool iso;
-
-    if (s->identity && strcmp(s->identity, "generic") && strcmp(s->identity, "creality") &&
-        strcmp(s->identity, "flashforge")) {
-        error_setg(errp, "identity: generic, creality or flashforge, not \"%s\"", s->identity);
-        return;
-    }
-    s->creality = s->identity && !strcmp(s->identity, "creality");
-    s->flashforge = s->identity && !strcmp(s->identity, "flashforge");
-    if (s->transfer && strcmp(s->transfer, "bulk") && strcmp(s->transfer, "iso")) {
-        error_setg(errp, "transfer: bulk or iso, not \"%s\"", s->transfer);
-        return;
-    }
-    iso = s->transfer && !strcmp(s->transfer, "iso");
-    if (!uvc_conf_make(&s->conf, s->res, s->fps, iso, err, sizeof(err))) {
-        error_setg(errp, "%s", err);
-        return;
-    }
-    uvc_make_desc(s);
+                          .full = &s->dev_full, .high = &s->dev_high, .str = uvc_cam_strings(s->cam) };
     dev->usb_desc = &s->desc;
     usb_desc_create_serial(dev);
     usb_desc_init(dev);
-    s->tick = timer_new_ns(QEMU_CLOCK_VIRTUAL, uvc_tick, s);
-    qemu_chr_fe_set_handlers(&s->chr, uvc_can_receive, uvc_receive, uvc_event, NULL, s, NULL, true);
-    uvc_handle_reset(dev);
 }
 
 static void uvc_unrealize(USBDevice *dev)
 {
     UvcState *s = SCRIBBLER_UVC(dev);
 
-    uvc_stop(s, "pulled out");
-    timer_free(s->tick);
-    qemu_chr_fe_deinit(&s->chr, false);
-    g_free(s->sending.data);
-    g_free(s->ready.data);
-    g_free(s->rx.data);
+    uvc_cam_free(s->cam);
+    s->cam = NULL;
 }
 
 static const Property uvc_properties[] = {
