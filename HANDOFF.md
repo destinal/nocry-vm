@@ -10306,3 +10306,90 @@ K1C/KE/U1 unchanged (chip-check, a G28 each).
 Printers: simcr10 (now chips=simulated + chip.nozzle=emulated, Wi-Fi saved, fast_heat=on), simke,
 chipswitch - stopped, kept. My emulator and CLI builds: ~/scribbler-work/src/simchip2-work/qrun and
 scribbler-cli (the `s` wrapper pins to CPUs 5-9).
+
+## Printers from parts, phase 2 (the owner's slice of design phases 3+4): the machine file drives the printer; printer.cfg follows; the Hardware page (2026-12-04)
+
+The owner chose (hw-config-design.md section 8, dated line): this job does the visible slice
+first - editing hardware.json changes what the emulators wire, printer.cfg regeneration per design
+2.5, the window's tree + pin table - with the C tables as they are. World v2 / part instances /
+bus objects / motor interface come when a part needs them (e.g. a second extruder board).
+
+**What exists**
+- `host/core/src/hw/edit.rs`: templates `temperature_sensor` (a 100k thermistor that feels the
+  room), `heater_generic` (heater + thermistor, role body 40 W / chamber 200 W), `fan_generic`
+  (with a speed signal if `tachometer_pin` is given) - the parts the simulator already wires from
+  printer.json ("thermistors", "heaters", "fans", max 10 fans). `add` (pins as printer.cfg writes
+  them; refused: chip missing the pin, not an analogue input, a part on it, printer.cfg or the
+  chip's firmware using it - only files printer.cfg includes count, Creality's factory_printer.cfg
+  not), `remove` (motors, hot end / bed heaters refused; a stock part with a known section is noted
+  in `firmware_config.removed_sections`; an emptied list gets its empty marker back), `set` (a pin
+  of `sim`, a `klipper` figure, or another `sim` field). A part's `sim` is exactly what cfg.rs makes
+  of the same section; part id = the Klipper section ("heater_generic dryer"); `klipper` holds the
+  section and the non-pin keys.
+- `hw/klipper.rs`: printer.cfg from the machine file. Added parts: whole sections in a block
+  `# >>> scribbler hardware ...` / `# <<< scribbler hardware` ahead of SAVE_CONFIG. Stock parts
+  understood (steppers, `tmc* stepper_*` drivers, [extruder]/[heater_bed] heater+sensor pins,
+  heater_generic, temperature_sensor of a room thermistor, [bltouch], [adxl345]): pins set in
+  place, modifiers kept, non-pin values (a virtual end stop) left. Removed stock parts' sections:
+  commented out with `#scribbler:hw:`, back when the note goes. Everything else listed as "left".
+  Idempotent; adding then removing gives the original file back byte for byte.
+- `hw/config.rs`: Via adb (printer on, made with adb; folder from `adbfiles::places`) / offline
+  (`Machine::write_config`, now pub(crate)) / none (why, with the changes from cfg-now). Backup
+  beside each changed file `NAME.hw-YYYYMMDD_HHMMSS` (not a .cfg: no [include *.cfg] takes it)
+  and in `machines/ID/hw-backups/STAMP/` (+ about.json); `sync` after an adb write. `apply`
+  refuses when the files changed since the plan. `restore` (newest or STAMP) backs up first too.
+  `change` = edit + check (errors refuse) + save + machine_file=on + the plan; `view`/`action` for
+  the window.
+- CLI (`host/cli/src/hw.rs`, the "hw" arm moved there): `hw ID pins`, `templates`,
+  `add TEMPLATE k=v...`, `remove PART`, `set PART k=v...` (`--config yes|no`, else asked on a
+  terminal, else not written and said how), `config [apply]`, `backups`, `restore-config [STAMP]`.
+- Window (`gui/hardware.h`, the launcher's Hardware tab; the old printer.json tree and `pinName`
+  are gone): tree boards > chips > parts with "pin · function"; pin table per chip (Can be, In
+  printer.cfg, On it; "Free pins only"); Add part… (free pins offered, analogue only where needed),
+  Take out, printer.cfg… (the question with the changes and a line-numbered difference; "Put a
+  backup back…"). ffi `nvm_hw_view_json`, `nvm_hw_change_json`, `nvm_hw_config_json`.
+- At a start with the switch on, the "differs from printer.cfg" note names the keys (a
+  fan_generic's tach is one: cfg.rs reads fans' speed signals only from Creality's fanN_pin keys).
+
+**SEEN** (my launcher build, CPUs 15-19, one view window each, no speed-ups - nothing they skip
+was involved except heating, which ran real):
+- K1C `hw2-k1c` from golden k1c-stock, stock Creality Klipper: added dryer (nozzle_mcu:PB9 /
+  nozzle_mcu:PC0), box (PC1), aux fan (PA8, tach PC8) while off -> printer.cfg offline -> start:
+  printer.json had the three, Klipper ready, dryer 24 -> 35 C in 45 s and 48.6 C at 105 s (power
+  1.0, target 60), box 24 C, aux 4800 rpm at 0.8. Removed dryer + aux while running -> adb ->
+  restart -> ready, gone, box still there. `set bed adc=PA1` -> [heater_bed] sensor_pin PC4 -> PA1
+  in place via adb -> restart -> bed 24 -> 39 C in 60 s on PA1. Set back, `restore-config` of the
+  first backup via adb; printer.cfg md5 = original; restart: printer.json byte-identical to the
+  snapshot's.
+- KE `hw2-ke` made fresh from firmware (adb=on shell=on; no KE golden yet - the recipes job's
+  is being made): added the same three on PA8/PC0, PA7, PC8/PC9 while running -> adb -> restart
+  -> ready, dryer 24 -> 38 C in 60 s, box 24 C, aux 4800 rpm; removed all three while off ->
+  offline -> restart -> ready, gone; printer.cfg md5 = original, printer.json byte-identical.
+- Window: driven on my own Xvfb with a private SCRIBBLER_WORK holding only a link to hw2-k1c: Add
+  part (thermistor on PA0) -> question -> Update (offline) -> Take out -> Update -> printer.cfg…
+  "says what the hardware says already". Pictures: ~/scribbler-work/src/parts2-work/s*.png.
+
+**Gates**: cargo test all green (core 230 with 6 new: stock config needs nothing, add/remove to
+the byte and cfg.rs's form, pins in place with modifiers, comment-out and back, refusals, the
+difference); `cargo check --target x86_64-pc-windows-gnu` clean; describe-all byte-identical
+against a95d8be through both paths (describe-all.sh 24 + describe-more.sh 38 files, with and
+without SCRIBBLER_MACHINE_FILE=1); committed tree (git archive) built with the GUI. No C change.
+
+**Next**
+- More templates the tables already take: probes through `hw add` (today `attach`: they live in
+  attachments), accelerometers (adxl345 on SPI pins), NeoPixel, filament switch; then the design's
+  2.6 parts that need C (World v2 and part instances), a second extruder board (topology).
+- Stock parts whose section is not known (Creality's fans with fanN_pin, load cells, prtouch,
+  chamber thermistor): map them (by pin where unique) so they too can be moved and taken out.
+- Probes on the KE: its built-in CR-Touch on the new probe model; `hw remove touch` would comment
+  out [bltouch] and break homing - refuse or offer a replacement.
+- The Overview's "Fitted since the factory" does not list hw-added parts yet.
+- `firmware_config: "printer.cfg": "follows-hardware"` (update at each start without asking) as
+  an option; maker firmware whose config is not a plain printer.cfg (design 2.5's last point).
+
+Printers of this job (stopped, kept for the next phase): hw2-k1c (from k1c-stock; machine_file=on,
+back to stock hardware, printer.cfg original, its hw-backups/ and the .hw-* files on it), hw2-ke
+(fresh KE, the same). Work files: ~/scribbler-work/src/parts2-work/ (target/ my builds, gbuild/
+the window, scripts/kq.py = G-code and objects/query to Klipper's socket, run on the printer).
+
+Commits: 734877e (core + CLI), 9151430 (window + ffi), e6bfd6d (the start note), and this section.
