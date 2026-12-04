@@ -53,6 +53,7 @@ const X2000Layout x2600_layout = {
 #define UIMAGE_MAGIC    0x27051956
 #define ARGV_AT         0x00e00000  /* below the kernel's load address (0x00f00000): the argument strings */
 #define CMDLINE_MAX     1024
+#define KERNEL_MAX      (64 * MiB)  /* a kernel partition read whole: FlashForge's are a few MiB (the GPT is the disk's, not trusted) */
 
 /* the board's command line if the SPL on the eMMC has none (the one the printer runs with), for root partition N */
 #define DEFAULT_CMDLINE \
@@ -94,7 +95,7 @@ static bool gpt_find(BlockBackend *blk, const char *name, GptPart *out)
         if (ldq_le_p(e + 32) && !strcmp(label, name)) {
             out->number = i + 1;
             out->start = ldq_le_p(e + 32) * 512;
-            out->len = (ldq_le_p(e + 40) + 1 - ldq_le_p(e + 32)) * 512;
+            out->len = ldq_le_p(e + 40) >= ldq_le_p(e + 32) ? (ldq_le_p(e + 40) + 1 - ldq_le_p(e + 32)) * 512 : 0;
             return true;
         }
     }
@@ -265,6 +266,11 @@ static bool x2600_boot(X2000State *s)
         if (!gpt_find(s->emmc, second ? "kernel2" : "kernel", &kernel) ||
             !gpt_find(s->emmc, second ? "rootfs2" : "rootfs", &root)) {
             warn_report("the eMMC lacks the kernel or root partitions the 'ota' partition names");
+            return false;
+        }
+        if (kernel.len > KERNEL_MAX) {
+            warn_report("the eMMC's kernel partition is larger than a kernel (%" PRIu64 " MiB): nothing started",
+                        kernel.len / MiB);
             return false;
         }
         len = kernel.len;
