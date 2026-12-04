@@ -548,6 +548,12 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             let t = if (home - lo).abs() < (home - hi).abs() { [round3(home - past), round3(hi + 0.5)] } else { [round3(lo - 0.5), round3(home + past)] };
             travel[i] = json!(t);
             guesses.push(format!("where the frame stops {name}: [{}, {}]", t[0], t[1]));
+        } else if i < 2 && in_chip && switch {
+            // a motor the chip drives itself, with an end switch (the Creator 5): the frame is there all the
+            // same (the belts give against it: frame_give), half a millimetre beyond the configuration's travel
+            let t = [round3(num(s, "position_min", 0.0) - 0.5), round3(num(s, "position_max", 220.0) + 0.5)];
+            travel[i] = json!(t);
+            guesses.push(format!("where the frame stops {name}: [{}, {}]", t[0], t[1]));
         }
         let mut driver = -1i64;
         for (kind, version) in [("tmc2209", 0x21), ("tmc2208", 0x20), ("tmc2225", 0x20), ("tmc2226", 0x21)] {
@@ -565,10 +571,16 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                 drivers.push(json!({"cs": cs, "spi": bus, "diag": pin_json(p.pin(t.get("diag0_pin"))), "diag_low": p.inverted(t.get("diag0_pin")), "version": 0x40}));
             }
         }
+        // Klipper's "!" before the pin: the switch pulls its line low; without, high (the Hi's Y) - unless the
+        // switch's pin is shared ([duplicate_pin_override]) with an [hd_home X|Y] (the Creator 5's X: endstop_pin
+        // PA15, [hd_home X] !PA15): a shared pin is read with its first user's polarity, and Kalico sets up the
+        // extras before the toolhead's axes, so hd_home's is the one the firmware reads the switch with
+        let hd = p.sec(&format!("hd_home {}", ["X", "Y", "Z", "E"][i])).and_then(|h| h.get("pin"))
+            .filter(|h| p.pin(Some(h)).is_some() && p.pin(Some(h)) == p.pin(get("endstop_pin")) && p.sec("duplicate_pin_override").is_some());
+        let stop_low = p.inverted(hd.or(get("endstop_pin")));
         axes.push(json!({"step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))), "stop": stop,
                          "dir_low_is_up": p.inverted(get("dir_pin")), "steps_per_mm": steps, "driver": driver, "stop_at": stop_at,
-                         // Klipper's "!" before the pin: the switch pulls its line low; without, high (the Hi's Y)
-                         "stop_high": !stop.is_null() && !p.inverted(get("endstop_pin"))}));
+                         "stop_high": !stop.is_null() && !stop_low}));
         // A switch at the high end of X or Y (the SPARKX i7 homes both there): pressed at and
         // above its place, not below. Not for a "switch" that is a closed-loop drive's stall
         // line (the K2's X, [motor_control] motor_x_stall): that line is the cutter's, below.
@@ -594,10 +606,19 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             // motor is the one [mclib stepper_y] describes (k3-controller.md 2.1).
             let number = p.pin(get("step_pin")).and_then(|pin| pin.rsplit("PJ").next().and_then(|n| n.parse::<usize>().ok())).unwrap_or(0) / 4;
             if let Some(m) = ["stepper_x", "stepper_y", "stepper_z", "stepper_z1"].get(number).and_then(|n| p.sec(&format!("mclib {n}"))) {
+                // the current sense's volts per ampere: the configuration's shunt and amplifier (the K3's);
+                // the Creator 5's configuration has none - its firmware takes 4096 of the converter's 14
+                // bits of 3.3 V for 1.1 A (Kalico's c5_mclib.c c5_mclib_acquire()): 0.75 V/A
+                let c5_board = d.get("mcus").and_then(Value::as_array).is_some_and(|ms| ms.iter().any(|c| c["board"] == "creator5"));
+                let sense = if c5_board && !m.contains_key("sample_resitor") && !m.contains_key("operational_amplifier_gain") {
+                    0.75
+                } else {
+                    round3(num(Some(m), "sample_resitor", 0.05) * num(Some(m), "operational_amplifier_gain", 7.5))
+                };
                 a["motor"] = json!({"ohm": num(Some(m), "motor_rs", 0.0), "henry": num(Some(m), "motor_ls", 0.0),
                                     "volt_per_rad_s": num(Some(m), "motor_km", 0.0), "full_steps": num(s, "full_steps_per_rotation", 200.0),
                                     "microsteps": num(s, "microsteps", 16.0), "amps": num(Some(m), "run_current", 0.0),
-                                    "sense_volt_per_amp": round3(num(Some(m), "sample_resitor", 0.05) * num(Some(m), "operational_amplifier_gain", 7.5))});
+                                    "sense_volt_per_amp": sense});
             }
             in_chip_motors += 1;
         }
@@ -2151,6 +2172,50 @@ cut_pos_max:-10
         std::fs::write(&path, base.split("[ff_eddy").next().unwrap()).unwrap();
         let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
         assert_eq!((&d["probe"], d.get("probe_offset")), (&json!({"pin": "0:PG0", "invert": true, "z": 2.0}), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_creator5s_docks_lock_and_motors() {
+        let dir = std::env::temp_dir().join(format!("scribbler-cfg-docks-{}", std::process::id()));
+        let fw = dir.join("fw");
+        std::fs::create_dir_all(&fw).unwrap();
+        let mut hints = Hints::default();
+        for (chip, file, family, board) in [("eboard", "eBoard.hex", "n32g455", None), ("mcu", "mainBoardGD.hex", "gd32h737", Some("creator5")),
+                                            ("eheaterboard", "heaterBoard.hex", "n32g455", None)] {
+            std::fs::write(fw.join(file), "").unwrap();
+            hints.chips.insert(chip.into(), (file.into(), family.into(), board.map(str::to_string)));
+        }
+        let path = dir.join("printer.cfg");
+        // as OpenCreator's printer.base.cfg, printer.motor.cfg and printer.creator5.cfg have them (shortened)
+        let base = "[mcu eboard]\nserial: /dev/ttyS5\n[mcu]\nserial: /dev/ttyS2\n[mcu eheaterboard]\nserial: /dev/ttyS4\n\
+                    [printer]\nkinematics: corexy\n\
+                    [stepper_x]\nstep_pin: PJ4\ndir_pin: PJ5\nenable_pin: !PJ6\nendstop_pin:PA15\nposition_endstop: 0\nposition_min: -2.0\n\
+                    position_max: 310.0\nrotation_distance: 40.4\nmicrosteps: 16\n\
+                    [mclib stepper_y]\nmotor_rs: 1.7\nmotor_ls: 0.0026\nmotor_km: 0.1729\nrun_current: 1.8\n\
+                    [creator5_toolchanger]\nt0_dock_x: 298.219\nt0_dock_y: 56.472\nt1_dock_x: 298.605\nt1_dock_y: 107.100\n\
+                    t0_measure_x: 15.800\nt0_measure_y: 215.280\nt0_measure_z: 1.460\nt1_measure_x: 15.820\nt1_measure_y: 215.280\nt1_measure_z: 1.467\n\
+                    [gcode_button extruder_pos1]\npin: ^!eheaterboard:PC12\n[gcode_button extruder_pos2]\npin: ^!eheaterboard:PC4\n\
+                    [gcode_button extruder_grab1]\npin: ^!eheaterboard:PC10\n[gcode_button extruder_grab2]\npin: ^!eheaterboard:PB6\n\
+                    [manual_stepper gear_stepper]\nstep_pin:eboard:PC14\ndir_pin :eboard:PA2\nendstop_pin: !eboard:PC15\nmicrosteps : 16\n\
+                    rotation_distance : 0.00215841\nfull_steps_per_rotation : 20\n\
+                    [gcode_macro STEPPER_LOCK]\ngcode:\n    VREF_SET_UNLOCK\n    MANUAL_STEPPER STEPPER=gear_stepper ENABLE=1 SET_POSITION=0 MOVE=0.07 SPEED=0.45 ACCEL=4\n";
+        let hd = "[duplicate_pin_override]\npins: PA15\n[hd_home X]\npin: !PA15\noffset: 10\n";
+        std::fs::write(&path, format!("{base}{hd}")).unwrap();
+        let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
+        let docks = &d["docks"];
+        assert_eq!(docks["heads"][1], json!({"x": 298.605, "y": 107.1, "latch": 0, "offset": [-0.02, 0.0, -2.545],
+                                             "dock_pin": "2:PC4", "dock_low": true, "grab_pin": "2:PB6", "grab_low": true}));
+        assert_eq!((&docks["lock"]["step"], &docks["lock"]["stop"], &docks["lock"]["stop_low"]), (&json!("0:PC14"), &json!("0:PC15"), &json!(true)));
+        assert_eq!((&docks["lock"]["holds"], &docks["lock"]["stroke"]), (&json!(0.035), &json!(0.12)));
+        // X: its switch read as [hd_home X] reads the shared pin; a frame beyond the travel; the current sense of Kalico's scale
+        assert_eq!((&d["axes"][0]["stop"], &d["axes"][0]["stop_high"]), (&json!("1:PA15"), &json!(false)));
+        assert_eq!(d["travel"][0], json!([-2.5, 310.5]));
+        assert_eq!(d["axes"][0]["motor"]["sense_volt_per_amp"], json!(0.75));
+        // without the shared [hd_home X]: the endstop_pin's own polarity
+        std::fs::write(&path, base).unwrap();
+        let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!(d["axes"][0]["stop_high"], json!(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

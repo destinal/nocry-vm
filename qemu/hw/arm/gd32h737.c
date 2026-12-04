@@ -518,7 +518,18 @@ static bool h7_coil_volts(GD32H7 *h, int motor, double volts[2])
     for (ch = 0; ch < 4; ch++) {
         uint32_t cv = r[TIMER_CH0CV + ch], add = r[TIMER_CH0COMV + ch];
 
-        share[ch] = add > p ? (cv ? 1 - cv / p : 0) : add / p;
+        if (h->chip->h7_creator5) {
+            /*
+             * The Creator 5's firmware counts its motors' timers up only (CAM 0, CAR 14999: 20 kHz),
+             * each channel in composite PWM mode high from CV to COMV_ADD (half the period: 7500 to
+             * 15000, or 0 to 7500), the pair's other channel the "small" one as on the K3
+             * [Kalico's c5_mainboardgd.c setup_pwm_timer(), c5_mclib.c pwm_phase()]: the same sign
+             * rule, the second channel's share less the first's.
+             */
+            share[ch] = add > cv ? (double)(add - cv) / (p + 1) : 0;
+        } else {
+            share[ch] = add > p ? (cv ? 1 - cv / p : 0) : add / p;
+        }
         share[ch] = MAX(0, MIN(1, share[ch]));
     }
     volts[0] = MOTOR_BUS_VOLTS * (share[1] - share[0]);

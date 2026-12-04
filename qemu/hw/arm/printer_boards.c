@@ -3065,6 +3065,10 @@ struct BoardState {
     struct {
         double i[2];                /* the two coils' currents, A */
         double angle, speed;        /* the rotor's electrical angle (rad) and its speed (rad/s) */
+        /* its step "pin" has toggled (the K3's firmware writes port J); while it has not, on the Creator 5's
+           mainboard the axis goes where the rotor turns (rotor_steps()): `turned` microsteps not yet made */
+        bool stepped;
+        double turned;
     } motor[3];
     bool axis_blocked[NAXIS];       /* its last step ran against the frame */
     double clamp_way;               /* a nozzle changer's clamp: how far the extruder has run backwards since it was switched on, mm */
@@ -4095,10 +4099,21 @@ static void docks_update(BoardState *s)
  */
 #define C5_ALIGN_MM     2.0
 #define C5_SEAT_MM      1.0
+/*
+ * The lock's end switch closes a little before the lock is fully open - here within a quarter of
+ * the hold point - so that the firmware's turn back (MOTOR_RELEASE: as far as it turned it, to the
+ * switch) finds it before its move ends; a guess, as the hold point is
+ */
+#define C5_LOCK_SWITCH  0.25
 
 static bool c5_docks(const BoardDesc *d)
 {
     return d->dock.n && d->dock.lock.step_pin != NOPIN;
+}
+
+static bool c5_lock_open(const BoardDesc *d, double at)
+{
+    return at <= d->dock.lock.holds * C5_LOCK_SWITCH;
 }
 
 /* the switches, where they are: the heads' two each, the lock's end switch */
@@ -4118,7 +4133,7 @@ static void c5_pins(BoardState *s)
         pin_set(s, k->dock_pin[i], held != k->dock_low[i]);
         pin_set(s, k->grab_pin[i], touch != k->grab_low[i]);
     }
-    pin_set(s, k->lock.stop_pin, (w->lock_at <= 0) != k->lock.stop_low);
+    pin_set(s, k->lock.stop_pin, c5_lock_open(s->d, w->lock_at) != k->lock.stop_low);
 }
 
 static void c5_tell(BoardState *s)
@@ -4156,8 +4171,8 @@ static void c5_lock_step(BoardState *s)
 
     /* (at its open end it turns no further back: that end is a stop) */
     w->lock_at = MAX(0, MIN(k->lock.stroke, was + (up ? 1 : -1) / k->lock.steps_per_mm));
-    if ((was <= 0) != (w->lock_at <= 0)) {
-        pin_set(s, k->lock.stop_pin, (w->lock_at <= 0) != k->lock.stop_low);
+    if (c5_lock_open(s->d, was) != c5_lock_open(s->d, w->lock_at)) {
+        pin_set(s, k->lock.stop_pin, c5_lock_open(s->d, w->lock_at) != k->lock.stop_low);
     }
     holds = w->lock_at >= k->lock.holds;
     if (holds == !!w->lock_holds) {
@@ -6489,9 +6504,10 @@ static void axis_step_give(BoardState *s, int axis, bool up)
     axis_stop_update(s, axis);
 }
 
+static void axis_move(BoardState *s, int axis, bool up);
+
 static void axis_step(BoardState *s, int axis, int level)
 {
-    const BoardDesc *d = s->d;
     Axis *a = &s->axis[axis];
     bool both = a->driver >= 0 && (s->driver[a->driver].reg[CHOPCONF] & (1u << 29));
     bool up = pin_get(s, a->dir_pin) != a->dir_low_is_up;
@@ -6499,8 +6515,18 @@ static void axis_step(BoardState *s, int axis, int level)
     if (!level && !both) {
         return;
     }
+    axis_move(s, axis, up);
+}
+
+/* a microstep of an axis' motor, up or down (its step pin's edge, or the rotor turning: rotor_steps()) */
+static void axis_move(BoardState *s, int axis, bool up)
+{
+    const BoardDesc *d = s->d;
+    Axis *a = &s->axis[axis];
+
     if (axis <= AXIS_Y && (d->frame_give[0] > 0 || d->frame_give[1] > 0)) {
         axis_step_give(s, axis, up);
+        docks_update(s);                        /* (the Creator 5's docks; nothing without docks - the K3) */
         return;
     }
     if (axis == AXIS_E) {
@@ -6727,6 +6753,58 @@ static void selector_pin(BoardState *s, int which, int level)
     }
 }
 
+/*
+ * The Creator 5's mainboard (Kalico's c5_mainboardgd build: MCU constant
+ * C5_MAINBOARD_STEP_BOTH_EDGE) keeps its motors' step and direction "pins" inside the firmware -
+ * port J is never written - and turns each motor itself, by field-oriented control with a speed
+ * loop and a back-EMF observer [Kalico's c5_mclib.c].  So its axes go where the rotors turn, and
+ * a rotor that simply stood where the current points (the K3's model above) would run away under
+ * such a control: the firmware puts the current a quarter turn ahead of where it sees the rotor.
+ * Here the rotor has a torque, inertia and friction:
+ *     torque = km (-i0 sin a + i1 cos a)      (the same km as the back-EMF: power = e.i)
+ *     J dw/dt = torque - B w,   da/dt = w x (full steps a turn / 4)
+ * with w its mechanical speed.  J and B are guesses (ROTOR_J, ROTOR_B): a stepper's rotor and its
+ * share of a carriage on belts.  An electrical turn is four full steps, 4 x microsteps of Klipper's
+ * microsteps; the axis goes up as Klipper's would with the direction "pin" high while the rotor
+ * turns forward (seen on the emulated printer: a G1 X-25 moves X down 25).  Against the frame (a
+ * step refused: axis_move()) the rotor stands.  Only for a motor whose step pin never toggled: a
+ * firmware that writes port J (the K3's) moves its axes by the pin, as before, never by both.
+ */
+/* a NEMA 17 rotor (about 6e-6 kg m^2) and half a carriage of half a kilogram on a pulley of 6.4 mm
+   (1e-5); friction small beside what the motor can pull (0.3 N m at 1.8 A): 0.006 N m at 200 mm/s */
+#define ROTOR_J         2e-5        /* kg m^2 */
+#define ROTOR_B         2e-4        /* N m s/rad */
+
+static void rotor_steps(BoardState *s, int axis, typeof(s->motor[0]) *m, double turn)
+{
+    const Axis *a = &s->axis[axis];
+
+    m->turned += turn * 4 * MAX(1, a->motor_microsteps) / (2 * M_PI);
+    while (m->turned >= 1 || m->turned <= -1) {
+        bool forward = m->turned > 0;
+
+        m->turned -= forward ? 1 : -1;
+        axis_move(s, axis, forward != a->dir_low_is_up);
+    }
+}
+
+static void rotor_turn(BoardState *s, int axis, typeof(s->motor[0]) *m, double seconds)
+{
+    const Axis *a = &s->axis[axis];
+    double pairs = a->motor_steps / 4.0, w = m->speed / pairs, was = m->angle;
+    double torque = a->motor_km * (-m->i[0] * sin(m->angle) + m->i[1] * cos(m->angle));
+
+    w += (torque - ROTOR_B * w) / ROTOR_J * seconds;
+    m->speed = w * pairs;
+    m->angle = remainder(m->angle + m->speed * seconds, 2 * M_PI);
+    rotor_steps(s, axis, m, remainder(m->angle - was, 2 * M_PI));
+    if (s->axis_blocked[axis]) {
+        m->angle = was;                         /* held by the frame */
+        m->speed = 0;
+        m->turned = 0;
+    }
+}
+
 static void board_motor_sense(void *opaque, int motor, bool driven, const double volts[2], double seconds, double sense[2])
 {
     McuLink *l = opaque;
@@ -6759,7 +6837,9 @@ static void board_motor_sense(void *opaque, int motor, bool driven, const double
         sense[i] = MOTOR_SENSE_MID + (driven && volts[i] < 0 ? -1 : 1) * m->i[i] * a->motor_sense;
     }
     amp = hypot(m->i[0], m->i[1]);
-    if (s->axis_blocked[axis] || !driven || amp < 0.05) {
+    if (s->d->creator5[l->index] && !m->stepped) {
+        rotor_turn(s, axis, m, seconds);        /* the Creator 5's: a rotor with inertia, moving its axis */
+    } else if (s->axis_blocked[axis] || !driven || amp < 0.05) {
         m->speed = 0;               /* held by the frame, or no field to follow */
     } else {
         double err = remainder(atan2(m->i[1], m->i[0]) - m->angle, 2 * M_PI);
@@ -6824,6 +6904,9 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     for (i = 0; i < NAXIS; i++) {
         if (pin == s->axis[i].step_pin && level >= 0) {
+            if (s->axis[i].motor_r > 0) {
+                s->motor[(pin & 0xff) % 16 / 4].stepped = true;     /* moved by its pin, not its rotor (rotor_steps()) */
+            }
             axis_step(s, i, level);
             return;
         }
