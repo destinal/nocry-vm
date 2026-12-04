@@ -407,6 +407,20 @@ impl Board {
         self.v["usb"]["composite"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
     }
 
+    /// EXPERIMENTAL ("usb": {"composite_gap_ms": 0}): how long that device is out of its port when
+    /// it is re-plugged for a stick (None: composite.rs' default). 0 on boards whose kernel loses a
+    /// device plugged into an empty root port (the X2000E's 4.4: composite.rs' `replug`).
+    pub fn usb_composite_gap_ms(&self) -> Option<u64> {
+        self.v["usb"]["composite_gap_ms"].as_u64()
+    }
+
+    /// EXPERIMENTAL ("usb": {"composite_firmware": "simpleaf"}): the firmware flavour that device
+    /// needs on this board (the stock firmware's camera service wants the board's hub: composite.rs'
+    /// `check_firmware`). None: any.
+    pub fn usb_composite_firmware(&self) -> Option<&str> {
+        self.v["usb"]["composite_firmware"].as_str()
+    }
+
     /// Machine options that name a file in the printer's directory: (option, file).
     pub fn file_options(&self) -> Vec<(String, String)> {
         self.v["options"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()
