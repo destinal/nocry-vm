@@ -77,6 +77,23 @@ char *nvm_control_json(const char *id, const char *words);
 /* {"ok":true,"description":{the simulator's description},"chips":[{"name","chip","firmware",...}]} */
 char *nvm_hardware_json(const char *id);
 
+/* Printers from parts (scribbler_core::hw::config): the Hardware page.
+ * nvm_hw_view_json: {"ok", "own" (false: made from printer.json, not saved), "running", "follows"
+ * (machine_file=on), "file" (hardware.json), "tree" [lines], "pins" [{"chip", "family", "board",
+ * "cfg_name", "pins" [{"pin", "function", "parts" [ids], "cfg" (as printer.cfg writes it),
+ * "in_config"}]}], "templates" [{"id", "name", "about", "kind", "params" [{"key", "label", "what",
+ * "default"}]}], "thermistor_types", "issues" [{"level", "at", "what"}]}.
+ * nvm_hw_change_json: op {"op": "add", "template", "values" {}} | {"op": "remove", "part"} |
+ * {"op": "set", "part", "key", "value"} -> {"ok", "part", "did", "notes", "issues", "printer_cfg"
+ * (as "plan" below)}.
+ * nvm_hw_config_json: what "plan" -> {"via": "adb|offline|none", "why_not", "changes", "left",
+ * "files", "difference" {file: ["- N line", "+ N line"]}}; "apply" -> {"written", "via", "backup",
+ * "backups", "kept_in", "note"}; "backups" -> {"backups" [{"backup", "files", "changes"}]};
+ * "restore" | "restore:STAMP" -> as apply, with "restored". */
+char *nvm_hw_view_json(const char *id);
+char *nvm_hw_change_json(const char *id, const char *op_json);
+char *nvm_hw_config_json(const char *id, const char *what);
+
 /* {"ok":true,"mods":[{"id","name","group","summary","simulated","available":bool,"why_not",
  * "params":[{"key","label","kind":"pin|int|choice",...}],"installed":bool,"values":{}}],
  * "free_pins":[...],"free_analogue_pins":[...],"config_own":bool} */

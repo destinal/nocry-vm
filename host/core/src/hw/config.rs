@@ -346,3 +346,56 @@ pub fn change(m: &mut Machine, op: &Value) -> Result<Value> {
     Ok(json!({"part": part, "did": what, "notes": notes,
               "issues": issues.iter().filter(|i| i.level != "info").map(|i| i.json()).collect::<Vec<_>>(), "printer_cfg": plan}))
 }
+
+/// Everything the window's Hardware page shows: the machine file (or one made from printer.json,
+/// not saved: `own` false), its tree as lines, each chip's pins with their functions, the parts on
+/// them, how printer.cfg names them and whether printer.cfg uses them, the templates for "Add",
+/// what `check` says.
+pub fn view(m: &Machine) -> Result<Value> {
+    let (hw, own) = super::of_printer(m)?;
+    let running = m.running();
+    let files: IndexMap<String, String> = if running {
+        // (the printer's storage is its own while it runs: the configuration as its last start saw it)
+        crate::cfg::matching(&m.dir.join("cfg-now"), "*.cfg").into_iter()
+            .map(|p| (p.file_name().unwrap().to_string_lossy().to_string(), std::fs::read_to_string(&p).unwrap_or_default())).collect()
+    } else {
+        m.read_config().0
+    };
+    let names = klipper::Names::of(&hw, &files);
+    let taken = taken(m, &hw, &files);
+    let mut pins = super::show::pin_table(&hw);
+    for c in pins.iter_mut() {
+        let chip = c["chip"].as_str().unwrap_or("").to_string();
+        c["cfg_name"] = json!(names.cfg_pin(&format!("{chip}:PA0")).and_then(|p| p.rsplit_once(':').map(|(k, _)| k.to_string())).unwrap_or_else(|| "mcu".into()));
+        for p in c["pins"].as_array_mut().into_iter().flatten() {
+            let r = format!("{chip}:{}", p["pin"].as_str().unwrap_or(""));
+            p["cfg"] = json!(names.cfg_pin(&r));
+            p["in_config"] = json!(taken.contains(&r));
+        }
+    }
+    Ok(json!({"own": own, "running": running, "file": hw, "tree": super::show::tree(&hw), "pins": pins,
+              "templates": super::edit::templates_json(), "thermistor_types": super::edit::thermistor_types(),
+              "follows": super::switched_on(&m.meta["settings"]),
+              "issues": super::check::check(&hw).iter().filter(|i| i.level != "info").map(|i| i.json()).collect::<Vec<_>>()}))
+}
+
+/// The window's printer.cfg actions: "plan" (what updating would do), "apply", "backups",
+/// "restore" (the newest backup) or "restore:STAMP".
+pub fn action(m: &Machine, what: &str) -> Result<Value> {
+    match what {
+        "plan" => Ok(plan(m, &super::of_printer(m)?.0)?.json()),
+        "apply" => {
+            let p = plan(m, &super::of_printer(m)?.0)?;
+            if let Via::No(why) = &p.via {
+                bail!("{why}");
+            }
+            apply(m, &p)
+        }
+        "backups" => Ok(json!({"backups": backups(m)})),
+        "restore" => restore(m, None),
+        w => match w.strip_prefix("restore:") {
+            Some(stamp) => restore(m, Some(stamp)),
+            None => bail!("\"{w}\": plan, apply, backups, restore[:STAMP]"),
+        },
+    }
+}

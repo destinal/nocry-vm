@@ -16,6 +16,7 @@
 #include "u1hands.h"
 #include "usb.h"
 #include "attach.h"
+#include "hardware.h"
 #include "sound.h"
 
 static QString human(double bytes)
@@ -43,17 +44,6 @@ static QString networkName(const QString &key)
     if (key == "both")
         return QObject::tr("Ethernet and Wi-Fi");
     return QObject::tr("None");
-}
-
-// "1:PB7" with the chips' names -> "nozzle PB7"; the mainboard's own pins without a name
-static QString pinName(const QJsonValue &v, const QJsonArray &chips)
-{
-    QString s = v.toString();
-    if (s.isEmpty())
-        return {};
-    int chip = s.section(':', 0, 0).toInt();
-    QString pin = s.section(':', 1);
-    return chip == 0 ? pin : QStringLiteral("%1 %2").arg(chips.at(chip).toObject()["name"].toString(), pin);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2464,93 +2454,11 @@ private:
 
     // ---- Hardware
 
+    // the printer's machine file: tree, pin table, Add part / Take out / printer.cfg (hardware.h)
     void buildHardware()
     {
-        hw = new QTreeWidget;
-        hw->setHeaderLabels({tr("Part"), tr("Where"), tr("What")});
-        hw->setRootIsDecorated(true);
-        hw->setAlternatingRowColors(true);
-        hw->setSelectionMode(QAbstractItemView::NoSelection);
-        hw->header()->setStretchLastSection(true);
-        tabs->addTab(hw, tr("Hardware"));
-    }
-
-    void showHardware(const QJsonObject &r)
-    {
-        hw->clear();
-        const QJsonObject d = r["description"].toObject();
-        const QJsonArray chips = r["chips"].toArray();
-        auto group = [this](const QString &name) {
-            auto *g = new QTreeWidgetItem(hw, {name});
-            QFont f = g->font(0);
-            f.setBold(true);
-            g->setFont(0, f);
-            g->setFirstColumnSpanned(true);
-            return g;
-        };
-        auto pin = [&](const QJsonValue &v) { return pinName(v, chips); };
-        auto *g = group(tr("Chips"));
-        const QJsonObject board = status["board"].toObject();
-        new QTreeWidgetItem(g, {tr("Board"), board["name"].toString(tr("Mainboard")), tr("%1, runs the firmware's Linux with Klipper").arg(board["soc"].toString(tr("its processor")))});
-        for (const auto &v : chips) {
-            const QJsonObject c = v.toObject();
-            new QTreeWidgetItem(g, {tr("Microcontroller \"%1\"").arg(c["name"].toString()), c["serial"].toString(), tr("%1, firmware %2").arg(c["chip"].toString().toUpper(), c["firmware"].toString())});
-        }
-        g = group(tr("Motors"));
-        const QJsonArray axes = d["axes"].toArray();
-        const QStringList names = {tr("X"), tr("Y"), tr("Z"), tr("Extruder")};
-        for (qsizetype i = 0; i < axes.size(); i++) {
-            const QJsonObject a = axes[i].toObject();
-            QString stop = !a["stop"].isNull() ? tr("end switch on %1").arg(pin(a["stop"])) : i < 2 && d["sensorless"].toBool() ? tr("homes against the frame") : i == 2 ? tr("homes with the probe") : QString();
-            new QTreeWidgetItem(g, {names.value(i), tr("step %1, direction %2").arg(pin(a["step"]), pin(a["dir"])),
-                                    tr("%1 steps per mm%2").arg(a["steps_per_mm"].toDouble(), 0, 'f', 2).arg(stop.isEmpty() ? QString() : ", " + stop)});
-        }
-        new QTreeWidgetItem(g, {tr("Kinematics"), QString(), d["corexy"].toBool() ? tr("CoreXY: two motors move the head together") : tr("Cartesian: one motor for each axis")});
-        g = group(tr("Heat"));
-        const QPair<QString, const char *> heaters[] = {{tr("Nozzle heater"), "hotend"}, {tr("Bed heater"), "bed"}};
-        for (const auto &h : heaters) {
-            const QJsonObject o = d[h.second].toObject();
-            if (!o.isEmpty())
-                new QTreeWidgetItem(g, {h.first, pin(o["pin"]), tr("with a thermistor on analogue input %1").arg(o["adc_channel"].toInt())});
-        }
-        if (d.contains("chamber"))
-            new QTreeWidgetItem(g, {tr("Chamber thermistor"), tr("analogue input %1").arg(d["chamber"].toObject()["channel"].toInt())});
-        for (const auto &v : d["thermistors"].toArray())
-            new QTreeWidgetItem(g, {tr("Thermistor \"%1\"").arg(v.toObject()["name"].toString()), tr("analogue input %1").arg(v.toObject()["channel"].toInt()), tr("feels the room")});
-        g = group(tr("Probes and sensors"));
-        if (d.contains("touch"))
-            new QTreeWidgetItem(g, {tr("CR-Touch"), pin(d["touch"].toObject()["signal"]), tr("servo probe, controlled on %1").arg(pin(d["touch"].toObject()["control"]))});
-        if (d.contains("probe"))
-            new QTreeWidgetItem(g, {tr("Switch probe"), pin(d["probe"].toObject()["pin"]), tr("closes %1 mm over the bed").arg(d["probe"].toObject()["z"].toDouble())});
-        const QJsonArray gauges = d["gauges"].toArray();
-        for (qsizetype i = 0; i < gauges.size(); i++) {
-            const QJsonObject o = gauges[i].toObject();
-            if (o.contains("clock"))
-                new QTreeWidgetItem(g, {gauges.size() > 1 ? tr("Load cell %1").arg(i + 1) : tr("Load cell"), pin(o["data"]), tr("HX711 amplifier; feels the nozzle press on the bed")});
-            else
-                new QTreeWidgetItem(g, {tr("Pressure sensor"), tr("analogue input %1").arg(o["adc_channel"].toInt()), tr("feels the nozzle press on the bed")});
-        }
-        if (d.contains("accel"))
-            new QTreeWidgetItem(g, {tr("Accelerometer"), pin(d["accel"].toObject()["cs"]), tr("ADXL345 on the tool head, for input shaping")});
-        const QJsonObject low = d["held_low"].toObject();
-        for (const QString &k : low.keys())
-            new QTreeWidgetItem(g, {tr("Filament switch"), pin(low[k]), tr("closed while filament is in it")});
-        g = group(tr("Fans and lights"));
-        const QJsonArray fans = d["fans"].toArray();
-        for (qsizetype i = 0; i < fans.size(); i++)
-            new QTreeWidgetItem(g, {i == 0 ? tr("Heat break fan") : tr("Mainboard fan"), pin(fans[i].toObject()["tach"]), tr("speed signal; switched by %1").arg(pin(fans[i].toObject()["drive0"]))});
-        for (const auto &v : d["leds"].toArray())
-            new QTreeWidgetItem(g, {tr("Lights \"%1\"").arg(v.toObject()["name"].toString()), pin(v.toObject()["pin"]), tr("%1 WS2812").arg(v.toObject()["count"].toInt())});
-        if (!g->childCount())
-            new QTreeWidgetItem(g, {tr("None the firmware watches")});
-        g = group(tr("Guessed, because no file says"));
-        for (const auto &v : d["guesses"].toArray()) {
-            auto *it = new QTreeWidgetItem(g, {v.toString()});
-            it->setFirstColumnSpanned(true);
-        }
-        hw->expandAll();
-        hw->resizeColumnToContents(0);
-        hw->resizeColumnToContents(1);
+        hwPage = new HardwarePage;
+        tabs->addTab(hwPage, tr("Hardware"));
     }
 
     // ---- Mods
@@ -2863,8 +2771,8 @@ private:
             loaded.insert(what);
             return true;
         };
-        if (w == hw && fresh("hardware")) {
-            async(this, [i] { return take(nvm_hardware_json(i.constData())); }, [this, asked](const QJsonObject &r) { if (asked == current) showHardware(r); });
+        if (w == hwPage && fresh("hardware")) {
+            hwPage->load(current);
         } else if (w == modTree->parentWidget()->parentWidget() && fresh("mods")) {
             async(this, [i] { return take(nvm_mods_json(i.constData())); }, [this, asked](const QJsonObject &r) { if (asked == current) showMods(r); });
         } else if (w == files->parentWidget() && fresh("files")) {
@@ -2971,7 +2879,8 @@ private:
     QList<QLabel *> ovValues;
     QVBoxLayout *previewHolder;
     ScreenView *preview = nullptr;
-    QTreeWidget *hw, *modTree, *files;
+    HardwarePage *hwPage;
+    QTreeWidget *modTree, *files;
     QLabel *modText, *modNote, *filesLead, *logHint, *setNetHint, *setSaved;
     QPushButton *modFit, *modRemove, *addFile;
     QComboBox *logWhich, *setNet;
