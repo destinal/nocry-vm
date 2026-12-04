@@ -29,8 +29,9 @@ arrives late. A command it has no model of stops it with an error that names the
 /// The models on which simulated chips have been seen to work through a print: the Hardware
 /// dial's "Simulated" turns them on there. Elsewhere `chips=simulated` can be set by hand.
 /// (The Nebula Pad's two: 2026-12-04, from firmware 1.1.0.12 - the KE's one chip, the CR-10 SE's
-/// mainboard and tool head with its analogue probe.)
-const PROVEN: &[&str] = &["k1c", "ender3-v3-ke", "cr10-se"];
+/// mainboard and tool head with its analogue probe.  The K1, K1 Max and K1 SE: 2026-12-04, the K1C's
+/// chip files - G28, a prtouch mesh and a print each.)
+const PROVEN: &[&str] = &["k1c", "k1", "k1-max", "k1-se", "ender3-v3-ke", "cr10-se"];
 
 pub fn proven(model: &Value) -> bool {
     model["id"].as_str().is_some_and(|id| PROVEN.contains(&id))
