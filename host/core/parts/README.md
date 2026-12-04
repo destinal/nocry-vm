@@ -16,7 +16,11 @@ Every file is JSON, one part per file. A file's `id` is its path under its kind'
 `creality/k1-mainboard`, `devices/driver/tmc2209.json` is `driver/tmc2209`). Every file says
 where its figures come from (`sources`). A file added here is added to
 `src/hw/library_files.rs` too (the files are compiled in; a test fails when one is missing), and
-the library test validates every file against the schemas below.
+the library test validates every file against the schemas below. The files are in one form
+(`src/jsonfmt.rs`: two spaces of indentation, keys in their order, an array of plain values on one
+line when it fits in 120 columns, a newline at the end), as `scribbler hw` writes machine files;
+a test fails on a file that is not, and `SCRIBBLER_FMT_JSON=write cargo test -p scribbler-core
+json_files` rewrites it. A machine file may have `//` comments: they are read past.
 
 ## Chip families: `chips/<family>.json`
 

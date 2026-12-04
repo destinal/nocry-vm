@@ -29,6 +29,7 @@ pub mod firmware;
 pub mod hardware_mods;
 pub mod hw;
 pub mod ingenic;
+pub mod jsonfmt;
 /// Replaying an ext4 journal (the `ext4fs` crate's).
 pub use ext4fs::jbd2;
 pub mod kimage;

@@ -579,9 +579,9 @@ fn go(args: &[String]) -> Result<()> {
                 use scribbler_core::hw;
                 let mut m = hw::import::from_description(&d, &hw::import::Context::of_model(&model_v))?;
                 m["notes"] = serde_json::json!(guesses);
-                let text = serde_json::to_string_pretty(&m)?;
+                let text = scribbler_core::jsonfmt::to_string(&m);
                 if let Some(f) = machine_file {
-                    std::fs::write(f, format!("{text}\n"))?;
+                    std::fs::write(f, &text)?;
                 }
                 if through {
                     let back: serde_json::Value = serde_json::from_str(&text)?;

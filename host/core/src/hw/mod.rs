@@ -60,16 +60,15 @@ pub fn load(dir: &Path) -> anyhow::Result<Option<Value>> {
     if !f.is_file() {
         return Ok(None);
     }
-    let v: Value = serde_json::from_slice(&std::fs::read(&f)?).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
+    // (written by hand too: `//` comments are read past)
+    let v: Value = crate::jsonfmt::from_str(&std::fs::read_to_string(&f)?).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
     Ok(Some(v))
 }
 
 /// Writes a printer's machine file (through a new file, so that a reader never sees half of it).
 pub fn save(dir: &Path, hw: &Value) -> anyhow::Result<()> {
     let tmp = dir.join(format!("{FILE}.new"));
-    let mut text = serde_json::to_vec_pretty(hw)?;
-    text.push(b'\n');
-    std::fs::write(&tmp, text)?;
+    std::fs::write(&tmp, crate::jsonfmt::to_string(hw))?;
     std::fs::rename(&tmp, dir.join(FILE))?;
     Ok(())
 }
