@@ -680,12 +680,16 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         d.insert("hotends".into(), Value::Array(more));
     }
     guesses.push("heaters: 60 W hotend, 300 W bed".into());
+    let c5_inputs = c5_sense(&p, &mut d, &mut guesses);
     let mut thermistors = Vec::new();
     for (name, s) in cfg.iter() {
         if !name.starts_with("temperature_sensor") {
             continue;
         }
         let Some(adc) = p.adc(s.get("sensor_pin")) else { continue };
+        if c5_inputs.contains(&adc) {
+            continue;
+        }
         if name.contains("chamber") && !d.contains_key("chamber") {
             d.insert("chamber".into(), json!({"mcu": adc.0, "channel": adc.1}));
         } else {
@@ -1461,6 +1465,52 @@ fn unwired_sensors(p: &Printer, d: &mut serde_json::Map<String, Value>) {
     }
 }
 
+/// The FlashForge Creator 5's (OpenCreator's and FlashForge's configurations), each only where
+/// its section is, so that other printers' descriptions stay as they are: "c5_sense" with
+/// - board_fan: [c5_board_fans]' mainboard fan ([fan_generic pcb_fan]): it cools the mainboard's
+///   chip, whose temperature that module follows;
+/// - three inputs read through [temperature_sensor] sections, which the simulator gives what we
+///   take them to be on (printer_boards.c c5_sense_read()), instead of the room's temperature:
+///   lock_position (extruder_servo_value), lock_current (motor_value, with the lock motor's
+///   enable pin and its current's PWM, [manual_stepper gear_stepper] and [output_pin
+///   A4988_REF]) and heater_current (adc_current_value).
+/// Returns the inputs it took (not thermistors then).
+fn c5_sense(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<String>) -> HashSet<(i64, i64)> {
+    let mut taken = HashSet::new();
+    let mut c = Map::new();
+    if let Some(fans) = p.sec("c5_board_fans") {
+        let fan = fans.get("mainboard_fan").map(|n| n.trim().to_string()).unwrap_or_else(|| "pcb_fan".into());
+        if let Some(pin) = p.pin(p.sec(&format!("fan_generic {fan}")).and_then(|s| s.get("pin"))) {
+            c.insert("board_fan".into(), json!(pin));
+        }
+    }
+    for (key, name) in [("lock_position", "extruder_servo_value"), ("lock_current", "motor_value"), ("heater_current", "adc_current_value")] {
+        if let Some(adc) = p.adc(p.sec(&format!("temperature_sensor {name}")).and_then(|s| s.get("sensor_pin"))) {
+            taken.insert(adc);
+            c.insert(key.into(), json!({"mcu": adc.0, "channel": adc.1}));
+        }
+    }
+    if c.contains_key("lock_current") {
+        let enable = p.sec("manual_stepper gear_stepper").and_then(|s| s.get("enable_pin"));
+        if let Some(pin) = p.pin(enable) {
+            c.insert("lock_enable".into(), json!(pin));
+            c.insert("lock_enable_low".into(), json!(p.inverted(enable)));
+        }
+        if let Some(pin) = p.pin(p.sec("output_pin A4988_REF").and_then(|s| s.get("pin"))) {
+            c.insert("lock_vref".into(), json!(pin));
+        }
+    }
+    if c.is_empty() {
+        return taken;
+    }
+    guesses.push("the chips' own temperatures: the mainboard's the room + 18 C, + 4.5 C an ampere in its motors' coils, the rise up to \
+                  half less with its fan (2 min); an N32G455 the air around it + 12 C (90 s); motor_value the tool lock motor's sense \
+                  voltage (its VREF / 8 while enabled), extruder_servo_value the lock's position (0.3 V open to 3.0 V closed), \
+                  adc_current_value the heaterBoard's heaters' current (0.1 V an ampere over 0.02 V) - not measured".into());
+    d.insert("c5_sense".into(), Value::Object(c));
+    taken
+}
+
 /// Klipper's own thermistors (klippy/extras/temperature_sensors.cfg, as Creality's printers have
 /// it): three (degrees, ohms) points, or one point and a beta (the third figure; the rest 0).
 /// ("Generic 3950" is three points, not the beta 3950 its name suggests: that is "NTC 100K beta 3950".)
@@ -1884,6 +1934,30 @@ cut_pos_max:-10
             [extruder]\nheater_pin: PB8\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: PA0\n").unwrap();
         let (d, _) = describe(&dir.join("printer.cfg"), None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(d.get("unwired_sensors").is_none());
+    }
+
+    #[test]
+    fn the_creator_5s_board_fan_and_odd_inputs_are_c5_sense() {
+        // as OpenCreator's printer.base.cfg / printer.motor.cfg have them (on plain chips here); not thermistors then
+        let dir = std::env::temp_dir().join(format!("scribbler-c5sense-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("printer.cfg"), "[mcu eboard]\nserial: /dev/ttyS5\n[mcu]\nserial: /dev/ttyS2\n[mcu eheaterboard]\nserial: /dev/ttyS4\n\
+            [printer]\nkinematics: corexy\n\
+            [fan_generic pcb_fan]\npin: PD14\n[c5_board_fans]\non_temp: 54.5\n\
+            [temperature_sensor extruder_servo_value]\nsensor_type: Generic 3950\nsensor_pin: eboard:PA0\n\
+            [manual_stepper gear_stepper]\nstep_pin: eboard:PC14\ndir_pin: eboard:PA2\nenable_pin: !eboard:PA3\n\
+            [output_pin A4988_REF]\npin: eboard:PB0\n\
+            [adc_temperature motor_current_sensor]\ntemperature1: 0\nvoltage1: 0\ntemperature2: 1000\nvoltage2: 3.3\n\
+            [temperature_sensor motor_value]\nsensor_type: motor_current_sensor\nsensor_pin: eboard:PA1\n\
+            [temperature_sensor adc_current_value]\nsensor_type: Generic 3950\nsensor_pin: eheaterboard:PC1\n\
+            [temperature_sensor room]\nsensor_type: Generic 3950\nsensor_pin: PC3\n").unwrap();
+        let (d, _) = describe(&dir.join("printer.cfg"), None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(d["c5_sense"], json!({"board_fan": "1:PD14", "lock_position": {"mcu": 0, "channel": 0}, "lock_current": {"mcu": 0, "channel": 1},
+                                         "heater_current": {"mcu": 2, "channel": 11}, "lock_enable": "0:PA3", "lock_enable_low": true,
+                                         "lock_vref": "0:PB0"}));
+        assert_eq!(d["thermistors"], json!([{"mcu": 1, "channel": 13, "name": "room"}]));
         assert!(d.get("unwired_sensors").is_none());
     }
 

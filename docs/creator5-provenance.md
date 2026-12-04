@@ -63,9 +63,10 @@ derived from Kalico - none found. No hunk reproduces Kalico's or OpenCreator's e
 | B8 | B | gd32h737.c/.h: Creator 5 USART0, DMA0 channel 0 interrupt, TIMER22, system memory base | Kalico `gd32h7_serial.c`, `c5_mainboardgd.c`; independently V15-V18; USART0 also seen with FlashForge's own `mainBoardGD.hex` in the emulator |
 | B9 | B | gd32h737.c: the Creator 5's sampling routes | TIMER4 channels to converter groups and DMA0 channels, motor timers TIMER7/3/1: Kalico `c5_mainboardgd.c`. scribbler's table follows its own K3 model, not Kalico's route lists. No public vendor source (firmware configuration) |
 | B10 | B | gd32h737.c: RCU_RSTSCK IRC32KSTB follows IRC32KEN | that the firmware waits for it: Kalico `gd32h7_watchdog.c`; independently V16 |
-| B11 | B | gd32h737.c: system memory with the temperature calibration half-words | addresses 0x1FF0F7C0/C2 and their use: Kalico `klippy/extras/temperature_mcu.py`; independently V15. The values 1650/1100 are chosen, not factory values |
+| B11 | B | gd32h737.c: system memory with the temperature calibration half-words | addresses 0x1FF0F7C0/C2 and their use: Kalico `klippy/extras/temperature_mcu.py`; independently V15. The values 819/671 are the datasheet's typical sensor (V23), not factory values (until 2026-12-04: 1650/1100, chosen) |
 | B12 | B | printer_boards.c: `driver_uart_answer()`, `board_uart_out()` | TMC2209 framing and CRC (V19, already in scribbler); four drivers on one wire at one address, receive re-armed per request: Kalico `c5_eboard.c`. The 50 us answer delay, the clear on a sync byte and "the first driver is the wire's voice" are scribbler's design |
 | B13 | B | cfg.rs: `N32G455_ADC` | the 40 pin -> (converter, input) pairs of Klipper's `src/stm32/n32g45x_adc.c` (upstream Klipper's table, as a fact), reshaped; independently V5 |
+| B14 | B | (added after the review) printer_boards.c: the chips' temperatures and the Creator 5's odd inputs (`chip_heat`, `c5_sense_read`); n32g4xx.c `n32_pin_pwm()`; cfg.rs `c5_sense` | the sensors' lines V23, V24; PB0 = TIM3_CH3 V25 and the timer registers as V22's; that Kalico's hardware PWM drives PB0 by TIM3 channel 3: Kalico `src/stm32/hard_pwm.c`; which pins and sections (PA0 extruder_servo_value, PA1 motor_value with `[adc_temperature motor_current_sensor]`, PC1 adc_current_value, `[manual_stepper gear_stepper]`, `[output_pin A4988_REF]`, `[c5_board_fans]`): OpenCreator's and FlashForge's printer.cfg files; that FlashForge's screen program asks for query_adc and motor_value: strings in its firmwareExe. What those inputs are on, the warming figures and the A4988 reading (I Rs = VREF / 8, the A4988's usual current setting) are our guesses, said as such in cfg.rs |
 | A1 | A | gd32f303.c/.h: family, glue, N32 hooks, `gd32_load_image()` (Intel HEX) | - |
 | A2 | A | printer_boards.c: desc fields, firmware loading, `board_uart_out` registration | - |
 | A3 | A | printer_boards.c: `driver_reply()` split out of `driver_answer()` | - |
@@ -132,6 +133,9 @@ Page numbers are the PDFs' physical pages.
 | V20 | STM32F1 DMA1 map: TIM1_UP ch5, USART3_TX ch2 / RX ch3, USART2_TX ch7 / RX ch6; CCR bits; ISR/IFCR (B4, B5) | confirmed | [RM0008] Table 78 p282, 13.4.1-13.4.3 pp284-287 |
 | V21 | USART SR TXE 7, TC 6, RXNE 5, IDLE 4 (IDLE cleared by SR-then-DR read; RXNE/TC by writing 0); CR1 UE 13, IDLEIE 4, TE 3, RE 2; CR3 DMAT 7, DMAR 6, HDSEL 3 (B5) | confirmed | [RM0008] 27.6.1 pp818-819, 27.6.4 pp821-822, 27.6.6 p825 |
 | V22 | TIM SMCR ECE 14, DIER UDE 8 / UIE 0, EGR UG 0; RCC reset values (CR 0x83, AHBENR 0x14) (B3, B7) | confirmed | [RM0008] 14.4 pp342-348, 15.4.3-15.4.6 pp407-412; RCC chapter |
+| V23 | GD32H737 temperature sensor: V25 0.66 V typical, Avg_Slope +1.84 mV/C (the calibration words 819/671, the model's readings: B11, B14) | confirmed (typical values, by characterisation) | [GD-DS] 4.18 Table 4-48 p141 |
+| V24 | N32G455 temperature sensor on ADC1_IN16; V30 1.32 V typical at 30 C, Avg_Slope -4.1 mV/C (B14) | confirmed; Kalico's `temperature_mcu.py` takes 1.32 V for 25 C, so Klipper shows the chip 5 C cooler (on the real chip too) | [N-DS] 2.27 p27, 4.3.25 Table 4-50 p78 |
+| V25 | N32G455 PB0's alternate function TIM3_CH3 (B14) | confirmed | [N-DS] Table 3-1 p37 |
 
 ## What rests on firmware behaviour, not on a document
 

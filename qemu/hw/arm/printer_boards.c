@@ -1110,6 +1110,96 @@ static void heat_edge(HeatRun *r, bool on, int64_t t, double temp)
     r->on = on;
 }
 
+/*
+ * ---- the chips' own temperatures, and the Creator 5's odd analogue inputs ----
+ *
+ * A chip's temperature sensor (Klipper's temperature_mcu) reads the chip's own temperature,
+ * which goes toward a level it settles at with a time constant (chip_heat_toward()).  The
+ * levels and times are our guesses (cfg.rs lists them), chosen so that the readings are what a
+ * working printer plausibly shows - a little above the air around the chip - not measured:
+ *  - the Creator 5's mainboard chip (GD32H737 at 600 MHz, beside the bridges of the X, Y and Z
+ *    motors it drives itself, in the closed bay under the bed): the room + 18 C, + 4.5 C for
+ *    each ampere in the three motors' coils, the rise less by up to a half as [c5_board_fans]'
+ *    mainboard fan (pcb_fan) runs; 2 minutes.  So 42 C at rest, about 53 C with the motors
+ *    held and the fan at its 40 % for them - under the fan's 54.5 C, which a warmer room or
+ *    motors working harder pass;
+ *  - an N32G455 (the eBoard on the carriage, the heaterBoard): the air it is in (the chamber's,
+ *    without a chamber the room's) + 12 C; 90 s.
+ * Their sensors as their datasheets have them (12 bits of 3.3 V): the GD32H737's 0.66 V at
+ * 25 C and 1.84 mV more each degree (datasheet Rev1.9, 4.18 Table 4-48) - the calibration
+ * words gd32h737.c puts in the system memory are that line, so Klipper reads the temperature
+ * modelled; the N32G455's 1.32 V at 30 C and 4.1 mV less each degree (datasheet V2.2.0, 4.3.25
+ * Table 4-50) - Kalico takes the 1.32 V for 25 C, so Klipper shows such a chip 5 C cooler than
+ * it is, as it would the real one.
+ */
+#define C5_MAIN_IDLE_RISE       18.0
+#define C5_MAIN_RISE_PER_AMP    4.5
+#define C5_MAIN_FAN_COOLS       0.5     /* the share of the rise the fan takes away at full speed */
+#define C5_MAIN_TAU_S           120.0
+#define N32_CHIP_RISE           12.0
+#define N32_CHIP_TAU_S          90.0
+
+static double chip_heat_toward(double temp, double settle, double seconds, double tau)
+{
+    return settle + (temp - settle) * exp(-MAX(seconds, 0) / tau);
+}
+
+static double c5_main_settle(double room, double motor_amps, double fan)
+{
+    return room + (C5_MAIN_IDLE_RISE + C5_MAIN_RISE_PER_AMP * motor_amps) * (1 - C5_MAIN_FAN_COOLS * MAX(0, MIN(1, fan)));
+}
+
+static unsigned volts_reading(double volts)
+{
+    return (unsigned)MAX(0, MIN(4095, lrint(volts / 3.3 * 4095)));
+}
+
+static unsigned h737_sensor_reading(double temp)
+{
+    return volts_reading(0.66 + (temp - 25) * 0.00184);
+}
+
+static unsigned n32g455_sensor_reading(double temp)
+{
+    return volts_reading(1.32 - (temp - 30) * 0.0041);
+}
+
+/*
+ * Three inputs of the Creator 5 that its configuration reads through [temperature_sensor]
+ * sections (so their "temperatures" are only numbers; FlashForge's own screen program asks
+ * Klipper for two of them - query_adc, which reads extruder_servo_value, and motor_value).
+ * What each is on is not published; ours, from the names and the configuration (cfg.rs
+ * "c5_sense"):
+ *  - motor_value (eBoard PA1, [adc_temperature motor_current_sensor]: 0 to 3.3 V as 0 to
+ *    1000): the current of the tool lock's motor ([manual_stepper gear_stepper], an A4988
+ *    whose current is set by the PWM on PB0, [output_pin A4988_REF]: VREF = its share of
+ *    3.3 V, the current I = VREF / (8 Rs)) - read as the voltage on its sense resistors, I Rs =
+ *    VREF / 8, while the motor is enabled, 0 V when not;
+ *  - extruder_servo_value (eBoard PA0): the lock's position, 0.3 V open to 3.0 V at the end of
+ *    its travel (C5_LOCK_TRAVEL), straight between;
+ *  - adc_current_value (heaterBoard PC1): the current the heaterBoard's heaters draw (each
+ *    hot end's watts at 24 V while its pin is on), 0.1 V an ampere over 0.02 V, smoothed over
+ *    0.2 s as a filter before the converter would (Klipper samples it in bursts; a heater's
+ *    PWM is 0.1 s).  Never 0 V: a [temperature_sensor] on 0 is a short to Klipper.
+ */
+#define C5_LOCK_TRAVEL          0.12    /* the lock's travel, gear_stepper units (the tool-lock model's stroke) */
+#define C5_CURRENT_TAU_S        0.2
+
+static unsigned c5_lock_current_reading(bool enabled, double vref_share)
+{
+    return enabled && vref_share > 0 ? volts_reading(3.3 * MIN(1, vref_share) / 8) : 0;
+}
+
+static unsigned c5_lock_position_reading(double at)
+{
+    return volts_reading(0.3 + 2.7 * MAX(0, MIN(1, at / C5_LOCK_TRAVEL)));
+}
+
+static unsigned c5_heater_current_reading(double amps)
+{
+    return volts_reading(0.02 + 0.1 * MAX(0, amps));
+}
+
 #ifdef PRINTER_BOARDS_TEST
 
 static int checks, failed;
@@ -2115,6 +2205,33 @@ int main(void)
               tone_said[0].hz, tone_said[0].duty, tone_said[0].ns / 1e6, tone_said[1].hz, tone_said[1].duty, tone_said[1].ns / 1e6,
               tone_said[2].ns / 1e6, tone_nsaid);
     }
+    {
+        /*
+         * The chips' temperatures as Klipper's temperature_mcu works them out of the readings: the
+         * GD32H737 from the calibration words gd32h737.c puts in (819 at 25 C, 671 at -40 C), the
+         * N32G455 with 1.32 V taken for 25 C and 4.1 mV less a degree.
+         */
+        double t_main = 25 + ((double)h737_sensor_reading(42) - 819) * 65 / (819 - 671);
+        double t_n32 = 25 - (n32g455_sensor_reading(36) / 4095.0 * 3.3 - 1.32) / 0.0041;
+        double rest = c5_main_settle(24, 0, 0), held = c5_main_settle(24, 3 * 1.4, 0.4);
+
+        CHECK(fabs(t_main - 42) < 0.5, "the mainboard chip at 42 C reads %.2f C to Klipper", t_main);
+        CHECK(fabs(t_n32 - 31) < 0.5, "an N32G455 at 36 C reads %.2f C to Klipper (5 C under: 1.32 V is 30 C)", t_n32);
+        CHECK(rest == 42 && held > 50 && held < 54.5 && c5_main_settle(24, 3 * 1.4, 1) < held,
+              "the mainboard chip settles at %.1f C at rest, %.1f C with three motors held at 1.4 A and its fan at 40 %%", rest, held);
+        CHECK(fabs(chip_heat_toward(24, 42, C5_MAIN_TAU_S, C5_MAIN_TAU_S) - (42 - 18 / M_E)) < 1e-9 &&
+              chip_heat_toward(30, 42, -1, 1) == 30, "a chip's temperature goes toward its level by its time constant");
+        CHECK(c5_lock_current_reading(false, 0.35) == 0 && c5_lock_current_reading(true, -1) == 0 &&
+              c5_lock_current_reading(true, 0.25) == volts_reading(0.103125) && c5_lock_current_reading(true, 0.25) == 128,
+              "the lock motor's current: 0 off, VREF / 8 on (0.25 of 3.3 V: %u)", c5_lock_current_reading(true, 0.25));
+        CHECK(c5_lock_position_reading(0) == volts_reading(0.3) && c5_lock_position_reading(0.12) == volts_reading(3.0) &&
+              c5_lock_position_reading(1) == volts_reading(3.0) && c5_lock_position_reading(-1) == volts_reading(0.3) &&
+              c5_lock_position_reading(0.06) == volts_reading(1.65),
+              "the lock's position: 0.3 V open, 3.0 V at the end of its travel");
+        CHECK(c5_heater_current_reading(0) == 25 && c5_heater_current_reading(10) == volts_reading(1.02),
+              "the heaterBoard's current: 0.02 V at rest (%u, not a short), 1.02 V with four 60 W hot ends on",
+              c5_heater_current_reading(0));
+    }
 
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
@@ -2337,6 +2454,12 @@ typedef struct BoardDesc {
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
     } extra_adc[4];
+    struct {                        /* the Creator 5's ("c5_sense"; chip_heat, c5_sense_read()); mcu -1: none */
+        int board_fan;              /* the mainboard's fan (pcb_fan): it cools the mainboard's chip */
+        struct { int mcu, channel; } lock_position, lock_current, heater_current;
+        int lock_enable, lock_vref; /* the lock motor's enable pin (lock_enable_low: on while low), its current's PWM */
+        bool lock_enable_low;
+    } c5;
     struct {                        /* thermistors nothing simulated is on ("unwired_sensors"): they read as unplugged */
         int mcu, channel;
         char what[96];              /* "PC5 (heater_generic chamber_heater's sensor)" */
@@ -2868,6 +2991,13 @@ struct BoardState {
     I2cDev i2c[NI2C];
     Driver driver[NDRIVER];
     double room;
+    /* this emulator's chip's own temperature (chip_heat()), and what moves it: the mainboard fan's duty, smoothed
+       from its pin's edges; the heaterBoard's heaters' current, smoothed likewise (c5_sense_read()); at: virtual ns,
+       0 before the first look */
+    struct {
+        double temp, fan, fan_on, amps;
+        int64_t at, fan_at, amps_at;
+    } heat;
 
     /* CR-Touch */
     uint64_t touch_rise;            /* CPU cycle at which its control pin went high */
@@ -3331,6 +3461,96 @@ static unsigned thermistor_adc(double temp)
     return thermistor_reading(c, 4700, temp);
 }
 
+/*
+ * This emulator's chip's own temperature (see "the chips' own temperatures" at chip_heat_toward()),
+ * brought up to now: the Creator 5's mainboard chip (its motors' currents, its fan), an N32G455.
+ * Worked out when read (Klipper reads it every 0.3 s or so), with what moves it as it is then.
+ */
+#define C5_FAN_TAU_S    1.0             /* the mainboard fan's duty: its pin's share of time high, smoothed */
+
+static void c5_fan_advance(BoardState *s, int64_t now)
+{
+    s->heat.fan = chip_heat_toward(s->heat.fan, s->heat.fan_on, (now - s->heat.fan_at) / 1e9, C5_FAN_TAU_S);
+    s->heat.fan_at = now;
+}
+
+/* the heaters on this chip that are on now: amperes at 24 V */
+static double c5_amps_now(BoardState *s)
+{
+    double amps = 0;
+    int i;
+
+    for (i = 0; i < 2 + s->d->nhotend_more; i++) {
+        Heater *h = heater_at(s, i);
+
+        if (h->on && pin_here(s, h->pin) && !(s->w->heater_dead >> i & 1)) {
+            amps += h->watts / 24;
+        }
+    }
+    return amps;
+}
+
+/* the heaterBoard's current up to now (before a heater's pin changes, and when read) */
+static void c5_amps_advance(BoardState *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    s->heat.amps = chip_heat_toward(s->heat.amps, c5_amps_now(s), (now - s->heat.amps_at) / 1e9, C5_CURRENT_TAU_S);
+    s->heat.amps_at = now;
+}
+
+static double chip_heat(BoardState *s, McuLink *l)
+{
+    const BoardDesc *d = s->d;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    double settle, tau;
+    int i;
+
+    if (d->family[l->index] == GD32_H737) {
+        double amps = 0;
+
+        for (i = 0; i < 3; i++) {
+            amps += hypot(s->motor[i].i[0], s->motor[i].i[1]);
+        }
+        if (d->c5.board_fan != NOPIN) {
+            c5_fan_advance(s, now);
+        }
+        settle = c5_main_settle(s->room, amps, s->heat.fan);
+        tau = C5_MAIN_TAU_S;
+    } else {
+        settle = chamber_air(s) + N32_CHIP_RISE;    /* (the room's, without a chamber) */
+        tau = N32_CHIP_TAU_S;
+    }
+    if (!s->heat.at) {
+        s->heat.temp = s->room;                     /* switched on cold, when its emulator started (virtual time 0) */
+        s->heat.at = 1;
+    }
+    s->heat.temp = chip_heat_toward(s->heat.temp, settle, (now - s->heat.at) / 1e9, tau);
+    s->heat.at = MAX(now, 1);
+    return s->heat.temp;
+}
+
+/* the Creator 5's three odd inputs (see c5_lock_current_reading()); -1: the channel is none of them */
+static int c5_sense_read(BoardState *s, McuLink *l, int channel)
+{
+    const typeof(s->d->c5) *c = &s->d->c5;
+
+    if (c->lock_current.mcu == l->index && c->lock_current.channel == channel) {
+        bool on = c->lock_enable != NOPIN && pin_here(s, c->lock_enable) && pin_get(s, c->lock_enable) != c->lock_enable_low;
+
+        return c5_lock_current_reading(on, c->lock_vref != NOPIN && pin_here(s, c->lock_vref) ?
+                                           n32_pin_pwm(pin_mcu(s, c->lock_vref), c->lock_vref & 0xff) : -1);
+    }
+    if (c->lock_position.mcu == l->index && c->lock_position.channel == channel) {
+        return c5_lock_position_reading(s->w->lock_at);
+    }
+    if (c->heater_current.mcu == l->index && c->heater_current.channel == channel) {
+        c5_amps_advance(s);
+        return c5_heater_current_reading(s->heat.amps);
+    }
+    return -1;
+}
+
 static unsigned board_adc_read(void *opaque, int channel)
 {
     McuLink *l = opaque;
@@ -3363,6 +3583,9 @@ static unsigned board_adc_read(void *opaque, int channel)
             heater_advance(s, h);
             return h->pullup > 0 ? thermistor_reading(h->table, h->pullup, h->temp) : thermistor_adc(h->temp);
         }
+    }
+    if ((i = c5_sense_read(s, l, channel)) >= 0) {
+        return i;
     }
     for (i = 0; i < 4; i++) {
         if (s->d->extra_adc[i].mcu == l->index && s->d->extra_adc[i].channel == channel) {
@@ -3411,10 +3634,17 @@ static unsigned board_adc_read(void *opaque, int channel)
     if (s->d->family[l->index] == GD32_H737) {
         /*
          * An H737's own sensor is input 18 of its third converter (the firmware's table of
-         * analogue pins, "ADC_TEMPERATURE").  What it reads at which temperature is not
-         * known here; the K3's configuration does not ask for it.
+         * analogue pins, "ADC_TEMPERATURE").  The Creator 5's: its modelled temperature on
+         * the datasheet's line (chip_heat).  The K3's configuration does not ask for it: as
+         * it was.
          */
-        return channel == GD32H737_ADC(2, 18) ? 1000 : 0;
+        if (channel != GD32H737_ADC(2, 18)) {
+            return 0;
+        }
+        return s->d->creator5[l->index] ? h737_sensor_reading(chip_heat(s, l)) : 1000;
+    }
+    if (channel == 16 && s->d->family[l->index] == GD32_N32G455) {
+        return n32g455_sensor_reading(chip_heat(s, l));     /* ADC1's input 16 (its datasheet, 2.27) */
     }
     if (channel == 16) {            /* the chip's own sensor: 1.43 V at 25 C, 4.3 mV less per degree */
         return (unsigned)((1.43 - (s->room + 12 - 25) * 0.0043) / 3.3 * 4095);
@@ -6679,6 +6909,11 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             return;
         }
     }
+    if (pin == d->c5.board_fan) {               /* the Creator 5's mainboard fan: it cools the chip (chip_heat) */
+        c5_fan_advance(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        s->heat.fan_on = level > 0;
+        return;
+    }
     for (i = 0; i < 2 + d->nhotend_more; i++) {
         Heater *h = heater_at(s, i);
 
@@ -6686,6 +6921,9 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             continue;
         }
         heater_advance(s, h);
+        if (d->c5.heater_current.mcu == s->chip) {
+            c5_amps_advance(s);                 /* the current up to this change (c5_sense_read) */
+        }
         h->on = (level > 0) != h->low;
         heat_edge(&h->run, h->on, h->since, h->temp);
         if (h->on) {
@@ -8089,6 +8327,20 @@ static const BoardDesc *desc_load(const char *path)
                 d->extra_adc[i++].channel = desc_num(sub, "channel", 0);
             }
         }
+    }
+    /* the Creator 5's mainboard fan and odd inputs (cfg.rs c5_sense; c5_sense_read()) */
+    sub = qdict_get_qdict(o, "c5_sense");
+    d->c5.board_fan = desc_pin(sub, "board_fan");
+    d->c5.lock_enable = desc_pin(sub, "lock_enable");
+    d->c5.lock_enable_low = sub && qdict_get_try_bool(sub, "lock_enable_low", false);
+    d->c5.lock_vref = desc_pin(sub, "lock_vref");
+    for (i = 0; i < 3; i++) {
+        const char *key = (const char *[]){ "lock_position", "lock_current", "heater_current" }[i];
+        QDict *in = sub ? qdict_get_qdict(sub, key) : NULL;
+        typeof(d->c5.lock_position) *at = i == 0 ? &d->c5.lock_position : i == 1 ? &d->c5.lock_current : &d->c5.heater_current;
+
+        at->mcu = desc_num(in, "mcu", -1);
+        at->channel = desc_num(in, "channel", 0);
     }
     /* thermistors of the configuration on inputs nothing is on (cfg.rs unwired_sensors) */
     l = qdict_get_qlist(o, "unwired_sensors");

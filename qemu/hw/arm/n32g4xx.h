@@ -40,5 +40,7 @@ void n32_uart_in(GD32State *s, int uart, const uint8_t *buf, int len);
 void n32_uart_clear(GD32State *s, int uart);
 /* that USART is in half-duplex mode: it hears its own bytes */
 bool n32_uart_half_duplex(GD32State *s, int uart);
+/* the share of the period a pin's PWM is high (0 to 1), -1: none (n32g4xx.c) */
+double n32_pin_pwm(GD32State *s, int pin);
 
 #endif

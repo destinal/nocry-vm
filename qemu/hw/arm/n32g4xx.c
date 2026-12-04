@@ -565,6 +565,33 @@ bool n32_uart_half_duplex(GD32State *s, int uart)
     return s->n32->uart[uart - 2].cr3 & (1 << 3);
 }
 
+/*
+ * How much of each period a pin's PWM output is high, 0 to 1; -1: it makes none (its timer
+ * stopped or its channel off).  Only PB0 of an N32G455, TIM3's channel 3 (its alternate
+ * function: N32G455 datasheet, Table 3-1), which the Creator 5's eBoard sets its lock motor's
+ * current with (Klipper's hardware PWM).  The registers as the STM32F1's timers (RM0008 15.4):
+ * CCMR2 (+0x1c) OC3M bits 6:4, PWM mode 1 = 6 (high below CCR3) or 2 = 7 (low below it); CCER
+ * (+0x20) CC3E bit 8, CC3P bit 9 (inverted); CCR3 at +0x3c.  Nothing here changes the timer.
+ */
+double n32_pin_pwm(GD32State *s, int pin)
+{
+    N32Timer *t;
+    double share;
+
+    if (!s->n32 || s->n32->g430 || pin != GD32_PIN('B', 0)) {
+        return -1;
+    }
+    t = &s->n32->tim[2];
+    if (!(t->reg[TIM_CR1] & 1) || !(t->reg[0x20 / 4] & (1 << 8))) {
+        return -1;
+    }
+    share = MIN(1.0, (double)(t->reg[0x3c / 4] & 0xffff) / ((t->reg[TIM_ARR] & 0xffff) + 1));
+    if (((t->reg[0x1c / 4] >> 4 & 7) == 7) != !!(t->reg[0x20 / 4] & (1 << 9))) {
+        share = 1 - share;
+    }
+    return share;
+}
+
 void n32_uart_in(GD32State *s, int uart, const uint8_t *buf, int len)
 {
     N32Uart *u;
