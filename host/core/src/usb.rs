@@ -9,6 +9,10 @@
 //!
 //! - An image FILE is the stick as it is (raw). Read-only ("ro"): the emulator writes to a
 //!   temporary copy-on-write layer, the file stays untouched, the printer does not notice.
+//! - A FILE that is no disk's image (`disk_image` finds no partition table or file system at its
+//!   start: an update's .bin, a .gcode, a .3mf) becomes a FAT32 stick with that one file on it
+//!   (kind "file-stick"), made as a folder's is, always read-only: the file is only read, what
+//!   the printer writes to the stick is dropped when it comes out. `raw` plugs it in as it is.
 //! - A FOLDER becomes a FAT32 image (`fat`) in the printer's folder, made anew at every plugging
 //!   in and every start. When the stick comes out - unplugged, or the printer switched off -
 //!   what the printer wrote is copied back into the folder (`copy_back`), unless "ro".
@@ -131,7 +135,7 @@ fn slot_of(s: &Value) -> &str {
 /// The image the emulator is given for a stick.
 fn image_of(m: &Machine, s: &Value) -> PathBuf {
     match s["kind"].as_str() {
-        Some("folder") => m.dir.join(DIR).join(format!("{}.img", slot_of(s))),
+        Some("folder" | FILE_STICK) => m.dir.join(DIR).join(format!("{}.img", slot_of(s))),
         _ => PathBuf::from(s["path"].as_str().unwrap_or("")),
     }
 }
@@ -177,7 +181,7 @@ fn plugged_ids(pad: &Endpoint) -> Vec<String> {
 /// The -drive options of a stick (QEMU's own syntax: a comma in the file's name doubled).
 fn drive_options(m: &Machine, s: &Value) -> String {
     let file = image_of(m, s).display().to_string().replace(',', ",,");
-    let snap = if s["ro"] == true && s["kind"] != "folder" { ",snapshot=on" } else { "" };
+    let snap = if s["ro"] == true && s["kind"] == "file" { ",snapshot=on" } else { "" };
     format!("file={file},format=raw,if=none,id={},cache=writeback{snap}", slot_of(s))
 }
 
@@ -198,6 +202,8 @@ pub fn start(m: &Machine, board: &Board, say: &dyn Fn(&str)) -> (Option<String>,
         let prepared = (|| -> Result<()> {
             if s["kind"] == "folder" {
                 make_folder_image(m, &s, say, &|_| {})?;
+            } else if s["kind"] == FILE_STICK {
+                make_file_stick(m, &s, say, &|_| {})?;
             } else if !path.is_file() {
                 bail!("{} is not there", path.display());
             } else if let Some(other) = used_elsewhere(m, &path, s["ro"] == true) {
@@ -222,7 +228,7 @@ fn used_elsewhere(m: &Machine, path: &Path, ro: bool) -> Option<String> {
     let same = |a: &Path, b: &Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
     for other in crate::machine::list() {
         for s in sticks(&other) {
-            if (other.id != m.id) && s["kind"] != "folder" && same(Path::new(s["path"].as_str().unwrap_or("")), path) && !(ro && s["ro"] == true) {
+            if (other.id != m.id) && s["kind"] == "file" && same(Path::new(s["path"].as_str().unwrap_or("")), path) && !(ro && s["ro"] == true) {
                 return Some(other.name());
             }
         }
@@ -268,6 +274,26 @@ fn make_folder_image(m: &Machine, s: &Value, say: &dyn Fn(&str), step: Steps) ->
     Ok(())
 }
 
+/// A file-stick's image: a new FAT32 stick with the one file on it (no list: nothing is copied back).
+fn make_file_stick(m: &Machine, s: &Value, say: &dyn Fn(&str), step: Steps) -> Result<()> {
+    let slot = slot_of(s);
+    let file = PathBuf::from(s["path"].as_str().unwrap_or(""));
+    if !file.is_file() {
+        bail!("{} is not there", file.display());
+    }
+    std::fs::create_dir_all(m.dir.join(DIR))?;
+    let thin = Thinned::new(step);
+    let mut on = |p: fat::Phase| thin.tell(match p {
+        fat::Phase::Reading { files } => json!({"slot": slot, "step": "reading", "files": files}),
+        fat::Phase::Writing { done, total } => json!({"slot": slot, "step": "making", "done": done, "total": total}),
+        fat::Phase::Finishing => json!({"slot": slot, "step": "finishing"}),
+    });
+    let size = s["size"].as_u64().unwrap_or_else(|| fat::size_for_file(&file));
+    let built = fat::build_file_with(&file, &image_of(m, s), size, s["name"].as_str().unwrap_or("USB"), &mut on)?;
+    say(&format!("USB stick {slot}: {} ({} MiB) on a FAT32 stick of {} MiB, read-only to the file", file.display(), built.bytes >> 20, size >> 20));
+    Ok(())
+}
+
 /// What the window and `scribbler usb ID` show: the sticks, whether each is in the running
 /// printer now, and what the last copying back did.
 pub fn list(m: &Machine) -> Value {
@@ -304,17 +330,79 @@ fn default_name(path: &Path) -> String {
 /// Plugs a file or a folder in: now, into a running printer; remembered either way. Whether the
 /// printer's Linux then mounted it: `wait_mounted`.
 pub fn plug(m: &mut Machine, what: &Path, ro: bool, name: Option<&str>, size: Option<u64>, say: &dyn Fn(&str), step: Steps) -> Result<Value> {
+    plug_with(m, what, ro, false, name, size, say, step)
+}
+
+/// The kind "file-stick": a FAT32 stick made for one file that is no disk's image.
+pub const FILE_STICK: &str = "file-stick";
+
+/// What the start of a file says it is, where it is a disk's or a volume's image: "MBR",
+/// "GPT", "FAT", "exFAT", "NTFS", "ext", "ISO 9660"; None for anything else (an update's .bin,
+/// G-code, a .3mf, ...) - such a file plugged in as it is would be a stick the printer cannot read.
+pub fn disk_image(path: &Path) -> Option<&'static str> {
+    let mut head = vec![0u8; 34 * 1024];
+    let n = std::fs::File::open(path).and_then(|mut f| {
+        let mut got = 0;
+        while got < head.len() {
+            match f.read(&mut head[got..])? {
+                0 => break,
+                k => got += k,
+            }
+        }
+        Ok(got)
+    }).ok()?;
+    head.truncate(n);
+    let at = |o: usize, s: &[u8]| head.len() >= o + s.len() && &head[o..o + s.len()] == s;
+    if at(512, b"EFI PART") {
+        return Some("GPT");
+    }
+    if at(3, b"EXFAT   ") {
+        return Some("exFAT");
+    }
+    if at(3, b"NTFS    ") {
+        return Some("NTFS");
+    }
+    if at(1080, &[0x53, 0xef]) {
+        return Some("ext");
+    }
+    if at(32769, b"CD001") {
+        return Some("ISO 9660");
+    }
+    if at(510, &[0x55, 0xaa]) {
+        // a volume's boot sector (a jump first) or a partition table (each entry's status 0 or 0x80)
+        if matches!(head[0], 0xeb | 0xe9) && (at(82, b"FAT32") || at(54, b"FAT")) {
+            return Some("FAT");
+        }
+        if (0..4).all(|i| matches!(head[446 + 16 * i], 0x00 | 0x80)) && (0..4).any(|i| head[446 + 16 * i + 4] != 0) {
+            return Some("MBR");
+        }
+    }
+    None
+}
+
+/// `plug`; raw: a file that is no disk's image plugged in as it is all the same (else it becomes
+/// a stick with that file on it, said).
+#[allow(clippy::too_many_arguments)]
+pub fn plug_with(m: &mut Machine, what: &Path, ro: bool, raw: bool, name: Option<&str>, size: Option<u64>, say: &dyn Fn(&str), step: Steps) -> Result<Value> {
     let board = m.board()?;
     if board.usb_stick().is_none() {
         bail!("this printer's board ({}) has no USB socket in the emulator", board.name());
     }
     let path = what.canonicalize().with_context(|| format!("{}", what.display()))?;
-    let kind = if path.is_dir() { "folder" } else if path.is_file() { "file" } else { bail!("{}: neither a file nor a folder", path.display()) };
+    let mut kind = if path.is_dir() { "folder" } else if path.is_file() { "file" } else { bail!("{}: neither a file nor a folder", path.display()) };
     if path.starts_with(crate::paths::machines()) && !(kind == "file" && path.starts_with(m.dir.join(DIR))) {
         bail!("{} is inside the printers' own folders: not a stick", path.display());
     }
     if sticks(m).iter().any(|s| Path::new(s["path"].as_str().unwrap_or("")) == path) {
         bail!("{} is plugged into this printer already", path.display());
+    }
+    let mut ro = ro;
+    if kind == "file" && !raw && disk_image(&path).is_none() {
+        kind = FILE_STICK;
+        ro = true;
+        say(&format!("{} is not a USB stick's image (no partition table or file system at its start): it goes onto a new FAT32 stick \
+                      as its one file. The file is only read; what the printer writes to that stick is not kept. \
+                      (To plug the file in as a disk image all the same: raw)", path.display()));
     }
     if kind == "file" {
         if let Some(other) = used_elsewhere(m, &path, ro) {
@@ -333,13 +421,18 @@ pub fn plug(m: &mut Machine, what: &Path, ro: bool, name: Option<&str>, size: Op
         s["size"] = json!(n);
     }
     let _ = std::fs::remove_file(report_of(m, &slot));
+    if kind == FILE_STICK && std::fs::metadata(&path)?.len() > fat::MAX_FILE {
+        bail!("{}: 4 GiB or more - a FAT32 stick cannot hold it", path.display());
+    }
     if m.running() {
         if kind == "folder" {
             make_folder_image(m, &s, say, step)?;
+        } else if kind == FILE_STICK {
+            make_file_stick(m, &s, say, step)?;
         }
         step(json!({"slot": slot, "step": "plugging"}));
         if let Err(e) = attach(m, &board, &s) {
-            if kind == "folder" {
+            if kind == "folder" || kind == FILE_STICK {
                 let _ = std::fs::remove_file(image_of(m, &s));
                 let _ = std::fs::remove_file(manifest_of(m, &slot));
             }
@@ -350,6 +443,8 @@ pub fn plug(m: &mut Machine, what: &Path, ro: bool, name: Option<&str>, size: Op
         if kind == "folder" {
             // said now, not at the start: what will not fit
             fat::size_ok(size.unwrap_or_else(|| fat::size_for(&path)))?;
+        } else if kind == FILE_STICK {
+            fat::size_ok(size.unwrap_or_else(|| fat::size_for_file(&path)))?;
         }
         say(&format!("remembered as {slot}: in the socket when the printer is started"));
     }
@@ -603,6 +698,10 @@ pub fn unplug(m: &mut Machine, what: &str, say: &dyn Fn(&str), step: Steps) -> R
             say(&format!("{slot}: taken out of the socket; it was not in a running printer, so there is nothing to copy back"));
         }
         let _ = std::fs::remove_file(report_of(m, &slot));
+    } else if s["kind"] == FILE_STICK {
+        if std::fs::remove_file(image_of(m, &s)).is_ok() {
+            say(&format!("{slot}: taken out; {} was only read, the stick made for it is gone (with whatever the printer wrote to it)", s["path"].as_str().unwrap_or("")));
+        }
     } else if Path::new(s["path"].as_str().unwrap_or("")).starts_with(m.dir.join(DIR)) {
         say(&format!("the blank stick's image stays where it is: {} (plug it in again as a file, or delete it)", s["path"].as_str().unwrap_or("")));
     }
@@ -634,6 +733,9 @@ pub fn stopped(m: &Machine, say: &dyn Fn(&str)) {
             for l in report_lines(&r) {
                 say(&l);
             }
+        } else if s["kind"] == FILE_STICK {
+            // (made anew at the next start)
+            let _ = std::fs::remove_file(image_of(m, &s));
         }
     }
 }
@@ -916,6 +1018,56 @@ mod tests {
         assert_eq!(parse_size("100000000").unwrap(), 96 << 20);
         assert!(parse_size("big").is_err() && parse_size("4T").is_err());
         assert!(safe_name("a b.gcode") && !safe_name("nul.txt") && !safe_name("COM1") && !safe_name("../x") && !safe_name(".."));
+    }
+
+    #[test]
+    fn what_a_file_is() {
+        let d = std::env::temp_dir().join(format!("scribbler-usb-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // a stick made here (MBR + FAT32), its partition alone, a GPT disk, ext, exFAT: disks
+        let stick = d.join("stick.img");
+        fat::build(None, &stick, 64 << 20, "T").unwrap();
+        assert_eq!(disk_image(&stick), Some("MBR"));
+        let mut b = std::fs::read(&stick).unwrap();
+        std::fs::write(d.join("part.img"), &b[2048 * 512..2048 * 512 + 65536]).unwrap();
+        assert_eq!(disk_image(&d.join("part.img")), Some("FAT"));
+        b.truncate(65536);
+        b[512..520].copy_from_slice(b"EFI PART");
+        std::fs::write(d.join("gpt.img"), &b).unwrap();
+        assert_eq!(disk_image(&d.join("gpt.img")), Some("GPT"));
+        let mut e = vec![0u8; 4096];
+        e[1080] = 0x53;
+        e[1081] = 0xef;
+        std::fs::write(d.join("ext.img"), &e).unwrap();
+        assert_eq!(disk_image(&d.join("ext.img")), Some("ext"));
+        let mut x = vec![0u8; 4096];
+        x[3..11].copy_from_slice(b"EXFAT   ");
+        std::fs::write(d.join("exfat.img"), &x).unwrap();
+        assert_eq!(disk_image(&d.join("exfat.img")), Some("exFAT"));
+        // an update's header, G-code, a 3MF (zip), an empty file, random bytes ending 55 aa: not disks
+        let mut u = vec![0x9au8; 4096];
+        u[510] = 0x55;
+        u[511] = 0xaa;
+        std::fs::write(d.join("update.bin"), &u).unwrap();
+        std::fs::write(d.join("a.gcode"), b"; generated\nG28\nG1 X10 Y10\n").unwrap();
+        std::fs::write(d.join("a.3mf"), b"PK\x03\x04 rest of a zip").unwrap();
+        std::fs::write(d.join("empty"), b"").unwrap();
+        for f in ["update.bin", "a.gcode", "a.3mf", "empty"] {
+            assert_eq!(disk_image(&d.join(f)), None, "{f}");
+        }
+        // a stick with one file on it: that file alone, the folder's other names left out
+        let one = d.join("one.img");
+        let built = fat::build_file_with(&d.join("a.gcode"), &one, fat::size_for_file(&d.join("a.gcode")), "ONE", &mut |_| {}).unwrap();
+        assert_eq!(built.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["a.gcode"]);
+        assert!(built.left_out.is_empty());
+        let mut v = fat::Volume::open(&one).unwrap();
+        let c = v.check();
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert_eq!(c.items.iter().filter(|i| !i.dir).map(|i| i.path.join("/")).collect::<Vec<_>>(), vec!["a.gcode"]);
+        assert_eq!(disk_image(&one), Some("MBR"));
+        assert!(fat::build_file_with(&d.join("missing"), &d.join("no.img"), 64 << 20, "X", &mut |_| {}).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -145,8 +145,13 @@ fn entries_of(n: &Node) -> u64 {
 }
 
 fn walk(dir: &Path, path: &str, out: &mut Built, seen: &mut dyn FnMut()) -> Vec<Node> {
+    walk_only(dir, path, None, out, seen)
+}
+
+/// `walk`, taking of the folder's own names only `only` where it is given (a stick with one file).
+fn walk_only(dir: &Path, path: &str, only: Option<&std::ffi::OsStr>, out: &mut Built, seen: &mut dyn FnMut()) -> Vec<Node> {
     let mut names: Vec<(String, PathBuf)> = match std::fs::read_dir(dir) {
-        Ok(d) => d.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect(),
+        Ok(d) => d.flatten().filter(|e| only.is_none_or(|o| e.file_name() == o)).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect(),
         Err(e) => {
             out.left_out.push((path.to_string(), format!("cannot be read: {e}")));
             return Vec::new();
@@ -272,6 +277,31 @@ pub fn build(folder: Option<&Path>, image: &Path, size: u64, label: &str) -> Res
 /// `build`, telling what it is at as it goes (`on` is called for every name read and every
 /// piece of a file written: the caller thins that out).
 pub fn build_with(folder: Option<&Path>, image: &Path, size: u64, label: &str, on: &mut dyn FnMut(Phase)) -> Result<Built> {
+    build_of(folder, None, image, size, label, on)
+}
+
+/// How large a stick `build_file_with` makes for one file: the file and 64 MiB to write to.
+pub fn size_for_file(file: &Path) -> u64 {
+    let len = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+    ((len + len / 64 + (64 << 20)).div_ceil(1 << 20) << 20).max(MIN_SIZE)
+}
+
+/// `build_with` for a stick with one file of this computer on it, at its top (only read).
+pub fn build_file_with(file: &Path, image: &Path, size: u64, label: &str, on: &mut dyn FnMut(Phase)) -> Result<Built> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { bail!("{}: not a file", file.display()) };
+    if !file.is_file() {
+        bail!("{}: not a file", file.display());
+    }
+    let built = build_of(Some(dir), Some(name), image, size, label, on)?;
+    if built.files.is_empty() {
+        let why = built.left_out.first().map(|(_, w)| w.clone()).unwrap_or_else(|| "cannot be read".into());
+        let _ = std::fs::remove_file(image);
+        bail!("{} cannot go onto a FAT32 stick: {why}", file.display());
+    }
+    Ok(built)
+}
+
+fn build_of(folder: Option<&Path>, only: Option<&std::ffi::OsStr>, image: &Path, size: u64, label: &str, on: &mut dyn FnMut(Phase)) -> Result<Built> {
     let g = Geometry::of(size)?;
     let mut out = Built { size, ..Built::default() };
     let mut root = Node { name: String::new(), host: PathBuf::new(), path: String::new(), dir: true, size: 0, mtime: 0, children: Vec::new(), short: [b' '; 11], first: 0, clusters: 0 };
@@ -280,7 +310,7 @@ pub fn build_with(folder: Option<&Path>, image: &Path, size: u64, label: &str, o
             bail!("{}: not a folder", f.display());
         }
         let mut files = 0u64;
-        root.children = walk(f, "", &mut out, &mut || {
+        root.children = walk_only(f, "", only, &mut out, &mut || {
             files += 1;
             on(Phase::Reading { files });
         });

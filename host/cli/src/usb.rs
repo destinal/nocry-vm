@@ -5,7 +5,7 @@ use scribbler_core::machine::Machine;
 use scribbler_core::usb;
 use std::path::Path;
 
-const HOW: &str = "usb ID | usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait] | usb ID new SIZE [fat32] [name=LABEL] | usb ID unplug SLOT|NAME|PATH | usb ID pc | usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force] | usb ID unplug pc:... | usb ID allow pc:VENDOR:PRODUCT|pc:BUS.PORT [always] | usb ID allowed | usb ID forget VENDOR:PRODUCT";
+const HOW: &str = "usb ID | usb ID plug FILE|FOLDER [ro] [raw] [name=LABEL] [size=SIZE] [wait] | usb ID new SIZE [fat32] [name=LABEL] | usb ID unplug SLOT|NAME|PATH | usb ID pc | usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force] | usb ID unplug pc:... | usb ID allow pc:VENDOR:PRODUCT|pc:BUS.PORT [always] | usb ID allowed | usb ID forget VENDOR:PRODUCT";
 
 pub fn run(args: &[String]) -> Result<()> {
     let Some(id) = args.get(1) else { bail!("{HOW}") };
@@ -55,7 +55,8 @@ pub fn run(args: &[String]) -> Result<()> {
                     Some(false) => "NOT in the running printer (see its start's log; it is plugged in at the next start if it can be)",
                     None => "in the socket at the next start",
                 };
-                println!("{:<5} {:<7} {:<12} {}{}  - {state}", s["slot"].as_str().unwrap_or(""), s["kind"].as_str().unwrap_or(""), s["name"].as_str().unwrap_or(""),
+                let kind = if s["kind"] == usb::FILE_STICK { "file on a stick" } else { s["kind"].as_str().unwrap_or("") };
+                println!("{:<5} {:<7} {:<12} {}{}  - {state}", s["slot"].as_str().unwrap_or(""), kind, s["name"].as_str().unwrap_or(""),
                          s["path"].as_str().unwrap_or(""), if s["ro"] == true { "  (read-only)" } else { "" });
                 if s["last"].is_object() {
                     println!("      when the printer was last switched off:");
@@ -139,10 +140,11 @@ pub fn run(args: &[String]) -> Result<()> {
             scribbler_core::usbhost::unplug(&mut m, rest[1], &say)?;
         }
         Some("plug") => {
-            let Some(what) = rest.get(1) else { bail!("usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait]") };
+            let Some(what) = rest.get(1) else { bail!("usb ID plug FILE|FOLDER [ro] [raw] [name=LABEL] [size=SIZE] [wait]") };
             let ro = rest.iter().skip(2).any(|a| *a == "ro");
+            let raw = rest.iter().skip(2).any(|a| *a == "raw");
             let size = option("size").map(usb::parse_size).transpose()?;
-            let s = usb::plug(&mut m, Path::new(what), ro, option("name"), size, &say, &step)?;
+            let s = usb::plug_with(&mut m, Path::new(what), ro, raw, option("name"), size, &say, &step)?;
             // "wait": until the printer's Linux has mounted it (20 s at most)
             if rest.iter().skip(2).any(|a| *a == "wait") && m.running() {
                 let end = usb::wait_mounted(&m, s["slot"].as_str().unwrap_or(""), 20.0, &step);

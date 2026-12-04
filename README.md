@@ -295,7 +295,7 @@ A printer's USB socket takes sticks that are files or folders of this computer, 
 for its next start. In the printer's window: the **USB** page. On the command line:
 
     scribbler usb ID                               what is plugged in
-    scribbler usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait]
+    scribbler usb ID plug FILE|FOLDER [ro] [raw] [name=LABEL] [size=SIZE] [wait]
     scribbler usb ID new SIZE [name=LABEL]         a blank FAT32 stick, kept in the printer's folder
     scribbler usb ID unplug SLOT|NAME|PATH
 
@@ -304,6 +304,11 @@ Sticks are remembered with the printer until they are unplugged, and are in `sta
 - **A file** is a stick's image, used as it is (raw). With `ro` the file stays untouched: the
   printer can write, and what it wrote is forgotten when the stick comes out. A file that
   another printer has plugged in is refused.
+- **A file that is not a stick's image** - a firmware update's `.bin`, G-code, a `.3mf`: one
+  with no partition table or file system at its start - is put onto a new FAT32 stick as its
+  one file, and that is said (the window asks first). The file is only read; what the printer
+  writes to that stick is dropped when it comes out. `raw` plugs such a file in as it is all
+  the same. To install a firmware update from the printer's screen, this is the stick to use.
 - **A folder** becomes a FAT32 stick made by this program (one partition, long file names;
   no other tool is needed), as large as the folder plus 1 GiB, or `size=`. FAT32 cannot hold
   a file of 4 GiB or more: such a file is left out, and that is said, as is a name FAT cannot

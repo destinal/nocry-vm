@@ -15,6 +15,14 @@ pub unsafe extern "C" fn nvm_usb_json(id: *const c_char) -> *mut c_char {
     guarded(move || Ok(usb::list(&Machine::open(&id)?)))
 }
 
+/// What a file is, before it is plugged in: {"disk": "MBR"|"GPT"|"FAT"|... or null} - null: no
+/// disk's image (the page offers a stick with the file on it).
+#[no_mangle]
+pub unsafe extern "C" fn nvm_usb_file_json(path: *const c_char) -> *mut c_char {
+    let path = text(path);
+    guarded(move || Ok(json!({"disk": usb::disk_image(Path::new(&path))})))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn nvm_usb_do_json(id: *const c_char, what: *const c_char, a: *const c_char, options_json: *const c_char) -> *mut c_char {
     nvm_usb_do_steps_json(id, what, a, options_json, None, std::ptr::null_mut())
@@ -53,7 +61,7 @@ pub unsafe extern "C" fn nvm_usb_do_steps_json(id: *const c_char, what: *const c
             return Ok(json!({"result": r, "lines": lines.into_inner().unwrap_or_default()}));
         }
         let result = match what.as_str() {
-            "plug" => usb::plug(&mut m, Path::new(&a), o["ro"] == true, name, o["size"].as_str().filter(|s| !s.trim().is_empty()).map(usb::parse_size).transpose()?, &say, &step)?,
+            "plug" => usb::plug_with(&mut m, Path::new(&a), o["ro"] == true, o["raw"] == true, name, o["size"].as_str().filter(|s| !s.trim().is_empty()).map(usb::parse_size).transpose()?, &say, &step)?,
             "new" => usb::new_blank(&mut m, usb::parse_size(&a)?, "fat32", name, &say, &step)?,
             "unplug" => usb::unplug(&mut m, &a, &say, &step)?,
             other => bail!("usb: \"{other}\"?"),

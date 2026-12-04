@@ -321,12 +321,16 @@ void nvm_copy_free(nvm_copy *c);
 
 /* USB sticks plugged into a printer (host/core usb.rs): the printer window's USB page.
  * nvm_usb_json: {"ok", "running", "socket" (the bus a stick goes into; null: the board has
- * none, then "note"), "sticks": [{"slot", "kind": "file"|"folder", "path", "ro", "name",
+ * none, then "note"), "sticks": [{"slot", "kind": "file"|"folder"|"file-stick", "path", "ro", "name",
  * "plugged": true|false while it runs, else null, "last": the last copying back's report}]}.
- * nvm_usb_do_json: what = "plug" (a: a file or folder; options {"ro", "name", "size"}), "new"
+ * nvm_usb_do_json: what = "plug" (a: a file or folder; options {"ro", "raw", "name", "size"}), "new"
  * (a: the size, "512M"; options {"name"}), "unplug" (a: the slot): {"result", "lines": what
- * was done, for a person}. Unplugging a folder's stick copies back and can take long. */
+ * was done, for a person}. Unplugging a folder's stick copies back and can take long. A file
+ * that is no disk's image becomes a "file-stick" (a FAT32 stick with that one file, read-only)
+ * unless "raw". nvm_usb_file_json(path): {"disk": "MBR"|"GPT"|"FAT"|"exFAT"|"NTFS"|"ext"|
+ * "ISO 9660"|null} - what the file's start says it is (null: no disk's image). */
 char *nvm_usb_json(const char *id);
+char *nvm_usb_file_json(const char *path);
 char *nvm_usb_do_json(const char *id, const char *what, const char *a, const char *options_json);
 /* The same, telling what it is at as it goes: cb gets one JSON object a call, on the thread the
  * work runs on - a step {"slot", "step": "reading" {"files"} | "making" {"done", "total"} |

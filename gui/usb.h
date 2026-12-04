@@ -292,7 +292,8 @@ public:
         bl->addWidget(sticks, 1);
         auto *row = new QHBoxLayout;
         plugFile = new QPushButton(themed("document-open", QStyle::SP_FileIcon), tr("Plug in a file…"));
-        plugFile->setToolTip(tr("A stick's image file, used as it is. Read-only: the file stays untouched, what the printer writes is forgotten when it is unplugged."));
+        plugFile->setToolTip(tr("A stick's image file, used as it is. Read-only: the file stays untouched, what the printer writes is forgotten when it is unplugged. "
+                                "Any other file (a firmware update, G-code, a 3MF) can go onto a new stick of its own instead: you are asked."));
         plugFolder = new QPushButton(themed("folder-open", QStyle::SP_DirIcon), tr("Plug in a folder…"));
         plugFolder->setToolTip(tr("The folder's files on a FAT32 stick made here (a file of 4 GiB or more cannot be on FAT32 and is left out). "
                                   "When the stick is unplugged or the printer switched off, what the printer wrote is copied back into the folder: "
@@ -397,9 +398,9 @@ public:
         outer->addWidget(said, 1);
 
         connect(plugFile, &QPushButton::clicked, this, [this] {
-            const QString f = QFileDialog::getOpenFileName(this, tr("A USB stick's image"), QString(), tr("Disk images (*.img *.raw *.bin *.dd);;All files (*)"));
+            const QString f = QFileDialog::getOpenFileName(this, tr("A file to plug in"), QString(), tr("All files (*);;Disk images (*.img *.raw *.bin *.dd)"));
             if (!f.isEmpty())
-                plug(f);
+                plugAsked(f);
         });
         connect(plugFolder, &QPushButton::clicked, this, [this] {
             const QString f = QFileDialog::getExistingDirectory(this, tr("A folder to plug in as a USB stick"));
@@ -437,6 +438,10 @@ public:
     {
         if (what == "usbplug")
             plug(arg);
+        else if (what == "usbfile")         // "usbfile PATH": as chosen with "Plug in a file…" (asked where it is no disk's image)
+            plugAsked(arg);
+        else if (what == "usbfilepress")    // "usbfilepress stick|raw|cancel": that button of the open question
+            pressFileAsk(arg);
         else if (what == "usbro")
             readOnly->setChecked(arg == "on");
         else if (what == "usbnew")
@@ -552,12 +557,58 @@ private:
         return bytes >= 1024.0 * 1024 * 1024 ? tr("%1 GiB").arg(bytes / (1024.0 * 1024 * 1024), 0, 'f', 1) : tr("%1 MiB").arg(qMax(1.0, bytes / (1024.0 * 1024)), 0, 'f', 0);
     }
 
-    void plug(const QString &path)
+    void plug(const QString &path, bool raw = false)
     {
         QJsonObject o;
         o["ro"] = readOnly->isChecked();
+        if (raw)
+            o["raw"] = true;
         act("plug", path, o);
     }
+
+    // A file chosen with "Plug in a file…": a disk's image goes in as it is; any other file (an
+    // update's .bin, G-code) would be a stick the printer cannot read, so a stick with the file
+    // on it is offered.
+    void plugAsked(const QString &path)
+    {
+        const QJsonObject k = take(nvm_usb_file_json(path.toUtf8().constData()));
+        if (k["disk"].isString() || k.contains("error")) {     // (unreadable: plugged in, the core says why not)
+            plug(path);
+            return;
+        }
+        if (fileAsk)
+            return;
+        auto *box = new QMessageBox(QMessageBox::Question, tr("Plug in a file"),
+                                    tr("%1 is not a USB stick's image.").arg(QFileInfo(path).fileName()), QMessageBox::NoButton, this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setInformativeText(tr("Make a new USB stick with this file on it? The printer then sees a stick holding this one file, "
+                                   "as if you had copied it onto a stick. Your file is only read; what the printer writes to the stick is not kept."));
+        QPushButton *stick = box->addButton(tr("Make a stick with this file"), QMessageBox::AcceptRole);
+        QPushButton *asIs = box->addButton(tr("Plug in as a disk image"), QMessageBox::DestructiveRole);
+        asIs->setToolTip(tr("The file itself as the stick's contents, byte for byte (for an image that this program does not recognise)"));
+        QPushButton *cancel = box->addButton(QMessageBox::Cancel);
+        box->setDefaultButton(stick);
+        stick->setObjectName("stick");
+        asIs->setObjectName("raw");
+        cancel->setObjectName("cancel");
+        connect(box, &QMessageBox::buttonClicked, this, [this, stick, asIs, path](QAbstractButton *b) {
+            if (b == stick)
+                plug(path);
+            else if (b == asIs)
+                plug(path, true);
+        });
+        fileAsk = box;
+        box->open();
+    }
+
+    void pressFileAsk(const QString &which)
+    {
+        if (fileAsk)
+            if (auto *b = fileAsk->findChild<QPushButton *>(which))
+                b->click();
+    }
+
+    QPointer<QMessageBox> fileAsk;
 
     // A stick plugged in, made or taken out: its row is there and says so before any work is done.
     void act(const QByteArray &what, const QString &a, const QJsonObject &options)
@@ -883,7 +934,9 @@ private:
 
     static QString kindOf(const QJsonObject &s)
     {
-        return s["kind"].toString() == "folder" ? tr("Folder %1").arg(s["path"].toString()) : tr("File %1").arg(s["path"].toString());
+        const QString kind = s["kind"].toString();
+        return kind == "folder" ? tr("Folder %1").arg(s["path"].toString())
+             : kind == "file-stick" ? tr("Stick with the file %1").arg(s["path"].toString()) : tr("File %1").arg(s["path"].toString());
     }
 
     // A stick's settled State: where it is, and what the printer's Linux made of it where that is known.
