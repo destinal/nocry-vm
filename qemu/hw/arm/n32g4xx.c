@@ -931,7 +931,7 @@ void n32_map(GD32State *s, Object *owner, const char *name)
     memset(sys, 0xff, 0x1000);
     stw_le_p(sys + 0x7e0, n->flash_size / KiB);
     for (i = 0; i < 12; i++) {
-        sys[0x7e8 + i] = sys[0x7f0 + i] = 0x4e + i * 7 + (name[i % strlen(name)] & 0x1f);
+        sys[0x7e8 + i] = sys[0x7f0 + i] = 0x4e + i * 7 + (*name ? name[i % strlen(name)] & 0x1f : 0);
     }
     address_space_init(&n->as, &s->mem, n_as);
     for (i = 0; i < 8; i++) {
