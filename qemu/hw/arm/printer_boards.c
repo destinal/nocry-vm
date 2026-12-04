@@ -568,12 +568,14 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
         if (!a) {
             k->trs_on[oid] = false;         /* it has triggered or expired: no deadline any more */
         }
+#ifndef PRINTER_BOARDS_TEST    /* the stand-alone test has no QEMU clock */
         if (k->trace && k->have_clk && k->rate > 0) {
             fprintf(k->trace, "%.6f rt %.6f trsync oid=%d report can_trigger=%d clock=%u now=%u to deadline %.3f ms, factor %d, behind %.3f ms, board busy %d pct %d\n",
                     ns / 1e9, get_clock_realtime() / 1e9, oid, (int)a, at[KW_B] >= 0 ? (uint32_t)v[at[KW_B]] : 0, kw_clock(k, ns),
                     k->trs_on[oid] ? (int32_t)(k->trs_timeout[oid] - kw_clock(k, ns)) / k->rate / 1e6 : -1.0, cpu_clock_slow_pct, k->lag_us / 1e3,
                     qatomic_read(&cpu_clock_shared()->board_busy), qatomic_read(&cpu_clock_shared()->board_pct));
         }
+#endif
         break;
     case KW_RESET_STEP_CLOCK:
         k->step_last[oid] = a;
@@ -644,18 +646,22 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
 
             k->trs_due[oid] = ((int32_t)(k->trs_first[oid] - c) > 0 ? k->trs_first[oid] : c) + k->trs_every[oid];
         }
+#ifndef PRINTER_BOARDS_TEST    /* the stand-alone test has no QEMU clock */
         if (k->trace && k->have_clk && k->rate > 0) {
             fprintf(k->trace, "%.6f rt %.6f trsync oid=%d set_timeout clock=%u now=%u to deadline %.3f ms, factor %d, behind %.3f ms\n",
                     ns / 1e9, get_clock_realtime() / 1e9, oid, a, kw_clock(k, ns), (int32_t)(a - kw_clock(k, ns)) / k->rate / 1e6,
                     cpu_clock_slow_pct, k->lag_us / 1e3);
         }
+#endif
         break;
     case KW_TRSYNC_TRIGGER:
         k->trs_on[oid] = false;
+#ifndef PRINTER_BOARDS_TEST    /* the stand-alone test has no QEMU clock */
         if (k->trace) {
             fprintf(k->trace, "%.6f rt %.6f trsync oid=%d trigger\n", ns / 1e9, get_clock_realtime() / 1e9, oid);
             fflush(k->trace);
         }
+#endif
         break;
     }
 }
