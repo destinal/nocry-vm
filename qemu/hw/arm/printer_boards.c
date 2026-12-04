@@ -2157,7 +2157,7 @@ typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, 
 
 /* probes a person fitted (`scribbler attach`): probe_attached.c.inc */
 #define NAPROBE         2
-enum { AP_SERVO = 1, AP_SWITCH };
+enum { AP_SERVO = 1, AP_SWITCH, AP_EDDY };
 typedef struct AProbe {
     int kind;                       /* AP_SERVO (BLTouch, CR-Touch), AP_SWITCH (inductive, Tap) */
     char name[17], variant[12];
@@ -2165,6 +2165,8 @@ typedef struct AProbe {
     double off[2], z, spread, hyst, drift;
     bool low;                       /* a switch that pulls its line low when it triggers */
     uint32_t seed;
+    int chip;                       /* AP_EDDY: the chip it is (its own RP2040), by its number in "mcus" */
+    double coil[3], noise, tc;      /* AP_EDDY: the coil (f_far Hz, k0, d0 mm), its noise (Hz), drift (ppm/C): scribbler_ldc1612.h */
 } AProbe;
 typedef struct AProbeRun {          /* what one emulator keeps of an attached probe */
     struct BoardState *board;
@@ -2175,6 +2177,8 @@ typedef struct AProbeRun {          /* what one emulator keeps of an attached pr
     int64_t last_at;
     int strokes;                    /* of the self-test */
     QEMUTimer *timer, *timer2;      /* the trigger pulse's end; the self-test's next stroke */
+    double temp;                    /* AP_EDDY: the probe's temperature, C, as worked out at temp_at (0: not yet) */
+    int64_t temp_at;
 } AProbeRun;
 
 typedef struct BoardDesc {
@@ -2829,6 +2833,7 @@ struct BoardState {
     char *can_id;
     uint8_t uid_tag;                /* uid=N: the chip's 96-bit number differs by this (byte 10), so two such boards differ */
     Rp2040 *rp;                     /* the chip is an RP2040 (rp2040.c): the GD32State holds it, rp2040.c runs it */
+    Ldc1612 ldc;                    /* ... with an eddy probe's LDC1612 on its I2C (probe_attached.c.inc, kind eddy) */
     CharFrontend can_be;
     uint8_t can_rec[BXCAN_RECORD];
     int can_have;
@@ -7706,6 +7711,7 @@ static void boards_init(MachineState *machine)
         if (machine->kernel_filename) {
             rp2040_load(s->rp, machine->kernel_filename);
         }
+        ap_eddy_init(s);                    /* an eddy probe that is this chip: its LDC1612, its thermistor */
         goto chip_made;
     }
     if (d->stm32[s->chip]) {

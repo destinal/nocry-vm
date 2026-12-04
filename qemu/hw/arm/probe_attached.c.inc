@@ -35,6 +35,17 @@
  * "drift": mm the trigger height moves for each degree the bed is above 25 C (an inductive
  * sensor's range shrinks warm; 0: none, the default).
  *
+ * kind "eddy": an eddy-current probe that is a Klipper chip of its own - the BTT Eddy USB, an
+ * RP2040 (rp2040.c, "chip": its number in "mcus") with TI's LDC1612 on gpio20/21 (i2c0f) and a
+ * thermistor on gpio26.  No pin of another chip: the coil's distance to the bed under it is read
+ * in that chip's own emulator - the nozzle's height over the bed beside it (height_beside(), from
+ * the World's positions) plus "z", how high the coil sits over the nozzle's tip (BTT: 2-3 mm).
+ * The coil: "coil" [f_far Hz, k0, d0 mm], "noise" Hz, "tc" ppm/C (scribbler_ldc1612.h; the
+ * defaults there).  Its temperature, which both its thermistor (Generic 3950, 4.7 k to 3.3 V) and
+ * the RP2040's own sensor read: a guess, not measured - the room's, warmed by a heated bed the
+ * nearer it is (a share 0.35 exp(-gap / 15 mm) of the bed's excess over the room), reached with
+ * a time constant of two minutes.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -268,6 +279,9 @@ static void ap_check(BoardState *s)
         int32_t st = qatomic_read(&s->w->ap_state[i]);
         double h;
 
+        if (p->kind == AP_EDDY) {
+            continue;                       /* read by its own chip when it converts (ap_eddy_gap()) */
+        }
         if (p->kind == AP_SWITCH) {
             h = ap_height(s, i);
             if (!(st & AP_HIT) && h <= ap_trip_now(s, i)) {
@@ -401,15 +415,31 @@ static void ap_desc_read(BoardDesc *d, const QDict *o)
             p->kind = AP_SERVO;
         } else if (!strcmp(kind, "switch")) {
             p->kind = AP_SWITCH;
+        } else if (!strcmp(kind, "eddy")) {
+            p->kind = AP_EDDY;
         } else {
-            error_report("desc: a probe of kind \"%s\"? servo or switch", kind);
+            error_report("desc: a probe of kind \"%s\"? servo, switch or eddy", kind);
             exit(1);
         }
         g_strlcpy(p->name, qdict_get_try_str(sub, "name") ?: "probe", sizeof(p->name));
         g_strlcpy(p->variant, qdict_get_try_str(sub, "variant") ?: "", sizeof(p->variant));
         p->pin[0] = desc_pin(sub, "control");
         p->pin[1] = desc_pin(sub, "signal");
-        if (p->pin[1] == NOPIN || (p->kind == AP_SERVO && p->pin[0] == NOPIN)) {
+        if (p->kind == AP_EDDY) {
+            Ldc1612 dflt;
+
+            ldc_init(&dflt);
+            p->chip = desc_num(sub, "chip", -1);
+            if (p->chip < 0 || p->chip >= d->nmcu || !d->rp2040[p->chip]) {
+                error_report("desc: the eddy probe %s is no RP2040 of \"mcus\" (\"chip\")", qdict_get_try_str(sub, "name") ?: "");
+                exit(1);
+            }
+            p->coil[0] = desc_item(qdict_get_qlist(sub, "coil"), 0, dflt.f_far);
+            p->coil[1] = desc_item(qdict_get_qlist(sub, "coil"), 1, dflt.k0);
+            p->coil[2] = desc_item(qdict_get_qlist(sub, "coil"), 2, dflt.d0);
+            p->noise = MAX(0, desc_num(sub, "noise", dflt.noise_hz));
+            p->tc = desc_num(sub, "tc", 0);
+        } else if (p->pin[1] == NOPIN || (p->kind == AP_SERVO && p->pin[0] == NOPIN)) {
             error_report("desc: the probe %s has no %s pin", p->name, p->pin[1] == NOPIN ? "signal" : "control");
             exit(1);
         }
@@ -425,6 +455,89 @@ static void ap_desc_read(BoardDesc *d, const QDict *o)
     }
 }
 
+/* ---- kind eddy: what this emulator gives the RP2040 that is the probe ---- */
+
+static int ap_eddy_index(BoardState *s)
+{
+    int i;
+
+    for (i = 0; i < s->d->naprobe; i++) {
+        if (s->d->aprobe[i].kind == AP_EDDY && s->d->aprobe[i].chip == s->chip) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* the coil's distance to the bed under it, mm */
+static double ap_eddy_gap(void *opaque)
+{
+    BoardState *s = opaque;
+    int i = ap_eddy_index(s);
+
+    return i < 0 ? 20.0 : ap_height(s, i) + s->d->aprobe[i].z;
+}
+
+/* the probe's temperature, C (see above) */
+static double ap_eddy_temp(void *opaque)
+{
+    BoardState *s = opaque;
+    int i = ap_eddy_index(s);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    double target, dt;
+    AProbeRun *r;
+
+    if (i < 0) {
+        return s->room;
+    }
+    r = &s->ap[i];
+    target = s->room + MAX(0, s->w->temp[1] - s->room) * 0.35 * exp(-MAX(0, ap_eddy_gap(s)) / 15);
+    if (!r->temp_at) {
+        r->temp = s->room;
+    } else if ((dt = (now - r->temp_at) / 1e9) > 0) {
+        r->temp += (target - r->temp) * (1 - exp(-dt / 120));
+    }
+    r->temp_at = now;
+    return r->temp;
+}
+
+/* the RP2040's ADC: input 0 (gpio26) is the probe's thermistor; the rest as the board has them */
+static unsigned ap_eddy_adc(void *opaque, int channel)
+{
+    McuLink *l = opaque;
+    BoardState *s = l->board;
+
+    if (channel == 0 && ap_eddy_index(s) >= 0) {
+        double t = ap_eddy_temp(s) + 273.15;
+        double r = 100000 * exp(3950 * (1 / t - 1 / 298.15));     /* Generic 3950: 100 k at 25 C */
+
+        return (unsigned)lround(4095 * r / (r + 4700));
+    }
+    return board_adc_read(opaque, channel);
+}
+
+/* this emulator's chip is an RP2040 (boards_init()): if it is an eddy probe, its LDC1612 and thermistor */
+static void ap_eddy_init(BoardState *s)
+{
+    int i = ap_eddy_index(s);
+    const AProbe *p;
+
+    if (i < 0) {
+        return;
+    }
+    p = &s->d->aprobe[i];
+    ldc_init(&s->ldc);
+    s->ldc.f_far = p->coil[0];
+    s->ldc.k0 = p->coil[1];
+    s->ldc.d0 = p->coil[2];
+    s->ldc.noise_hz = p->noise;
+    s->ldc.tc_ppm = p->tc;
+    s->ldc.seed = p->seed;
+    s->mcu[s->chip].adc_read = ap_eddy_adc;
+    rp2040_ldc1612(s->rp, &s->ldc, ap_eddy_gap, ap_eddy_temp, s);
+    rp2040_chip_temp(s->rp, ap_eddy_temp, s);
+}
+
 /* , "probes": [...] for the status */
 static void ap_status(BoardState *s, GString *o)
 {
@@ -438,6 +551,15 @@ static void ap_status(BoardState *s, GString *o)
         const AProbe *p = &s->d->aprobe[i];
         int32_t st = qatomic_read(&s->w->ap_state[i]);
 
+        if (p->kind == AP_EDDY) {
+            g_string_append_printf(o, "%s{\"name\": \"%s\", \"kind\": \"eddy\", \"height\": %.4f, \"gap\": %.4f, \"chip\": \"%s\"",
+                                   i ? ", " : "", p->name, ap_height(s, i), ap_height(s, i) + p->z, s->d->mcu_name[p->chip]);
+            if (s->rp && p->chip == s->chip) {
+                g_string_append_printf(o, ", \"frequency\": %.1f, \"temp\": %.2f", ldc_freq(&s->ldc, ap_eddy_gap(s), ap_eddy_temp(s)), ap_eddy_temp(s));
+            }
+            g_string_append(o, "}");
+            continue;
+        }
         g_string_append_printf(o, "%s{\"name\": \"%s\", \"kind\": \"%s\", \"triggered\": %s, \"height\": %.4f, \"trips_at\": %.4f, \"approaches\": %u",
                                i ? ", " : "", p->name, p->kind == AP_SERVO ? p->variant : "switch", ap_level(s, i) != p->low ? "true" : "false",
                                ap_height(s, i), p->kind == AP_SWITCH ? ap_trip_now(s, i) : s->w->ap_trip[i], s->w->ap_count[i]);

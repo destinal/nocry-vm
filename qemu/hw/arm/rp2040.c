@@ -75,6 +75,7 @@
 #include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
+#include "system/cpu-timers.h"
 #include "qapi/error.h"
 #include "hw/core/irq.h"
 #include "hw/arm/armv7m.h"
@@ -352,8 +353,13 @@ static void timer_irqs(Rp2040 *r)
     }
 }
 
+static int rp_trace = -1;
+#define RP_TRACE(...) do { if (rp_trace < 0) rp_trace = getenv("SCRIBBLER_RP2040_TRACE") != NULL; \
+                           if (rp_trace) fprintf(stderr, __VA_ARGS__); } while (0)
+
 static void alarm_fire(Rp2040 *r, int i)
 {
+    RP_TRACE("%" PRId64 " fire %d at count %u (alarm %u)\n", now_ns(), i, (uint32_t)timer_count(r), r->tm_alarm[i]);
     r->tm_armed &= ~(1u << i);
     r->tm_intr |= 1u << i;
     timer_del(r->tm_timer[i]);
@@ -462,6 +468,7 @@ static void timer_write(Rp2040 *r, unsigned reg, uint32_t val, uint32_t mask)
 
             r->tm_alarm[i] = merged(r->tm_alarm[i], val, mask);
             r->tm_armed |= 1u << i;
+            RP_TRACE("%" PRId64 " alarm %d := %u at count %u\n", now_ns(), i, r->tm_alarm[i], (uint32_t)timer_count(r));
             timer_alarm(r, i);
         }
         break;
@@ -813,6 +820,8 @@ static void adc_write(Rp2040 *r, unsigned reg, uint32_t val, uint32_t mask)
             r->adc_cs = (v & 0x001f730f & ~4u) | (r->adc_cs & (1 << 8));
             if (!(v & 1)) {
                 r->adc_cs &= ~(1u << 8);
+            } else if (!r->adc_done_at) {
+                r->adc_cs |= 1 << 8;            /* READY: enabled and no conversion under way */
             }
             if ((v & 1) && (v & 4)) {           /* START_ONCE: 96 cycles of the 48 MHz clk_adc */
                 r->adc_cs &= ~(1u << 8);
@@ -1107,6 +1116,7 @@ static bool ldc_dev_write(void *opaque, uint8_t b)
 
     ldc_catch_up(r);
     ldc_i2c_write(r->ldc, b);
+    ldc_catch_up(r);                    /* (out of sleep: its conversions are timed from now) */
     return true;
 }
 
@@ -1813,6 +1823,14 @@ Rp2040 *rp2040_init(GD32State *s, Object *owner, const char *name, int index, ui
         r->i2c[i].irq = qdev_get_gpio_in(armv7m, IRQ_I2C0 + i);
     }
     r->usb = rp2040_usb_new(s, usb, qdev_get_gpio_in(armv7m, IRQ_USBCTRL));
+    /*
+     * Klipper on this chip sleeps (WFI) between its timers, as on an STM32F103: a sleeping
+     * processor's time must stop at its next timer and make up what it is behind the host's
+     * clock in its sleeps (stm32f103()).  Without it each alarm came as late as the host woke
+     * the emulator - 3 us typically, 1.6 ms at worst seen - and Klipper shut down with
+     * "Rescheduled timer in the past".
+     */
+    icount_idle_catch_up = true;
     rp2040_reset(r);
     return r;
 }
