@@ -2580,10 +2580,12 @@ uint32_t gd32_load_image(GD32State *s, const char *file, uint32_t raw_at)
             lowest = MIN(lowest, at);
             break;
         case 0x02:
-            base = (rec[4] << 8 | rec[5]) << 4;
-            break;
         case 0x04:
-            base = (uint32_t)(rec[4] << 8 | rec[5]) << 16;
+            if (rec[0] != 2) {
+                error_report("gd32: %s: a bad record: %s", file, t);
+                exit(1);
+            }
+            base = (uint32_t)(rec[4] << 8 | rec[5]) << (rec[3] == 0x02 ? 4 : 16);
             break;
         }
     }
