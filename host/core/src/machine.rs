@@ -604,6 +604,18 @@ impl Machine {
                 Err(e) => eprintln!("adb: the early hook could not be checked ({e:#}): adb may not start"),
             }
         }
+        // a Creator 5 (Pro): FlashForge's start-up names the model chosen here, as OpenCreator
+        // picks its Klipper configuration by it at each boot (`flashforge`; only while it is off)
+        if self.board().is_ok_and(|b| b.image_kind() == crate::flashforge::KIND) && !self.running() {
+            let model = self.model();
+            match crate::flashforge::keep_machine(&self.image(), &model) {
+                Ok(Some(was)) => println!("model: FlashForge's start-up said MACHINE={was}; set to {} for a {} (usershare /app_startup.sh, that line only; \
+                                           the file as it was kept as app_startup.sh.scribbler-orig)",
+                                          crate::flashforge::machine_value(&model), model["name"].as_str().unwrap_or("Creator 5")),
+                Ok(None) => {}
+                Err(e) => eprintln!("model: FlashForge's start-up could not be checked ({e:#}): OpenCreator follows what it says"),
+            }
+        }
         if self.config_volume().is_none() && !self.running() {
             // printer.cfg as the printer left it: what it saved last may be only in the journal
             // of a file system it did not unmount (`disk::Fs::settle`; a failure there stops

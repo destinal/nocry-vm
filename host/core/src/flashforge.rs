@@ -309,15 +309,14 @@ pub fn new_printer(model: &Value, source: &Path, chips: Option<&Path>, dir: &Pat
     };
     check_image(&image)?;
     let name = model["name"].as_str().unwrap_or("Creator 5");
-    match machine_of(&image) {
-        Some(m) if !m.is_empty() => {
-            let pro = m.ends_with("Pro");
-            let model_pro = model["id"].as_str().is_some_and(|id| id.ends_with("-pro"));
-            if pro != model_pro {
-                say(&format!("note: the image's start-up says it is a {m}, made here as a {name}: its Klipper follows the image, the simulated machine the {name}"));
-            }
+    // OpenCreator chooses its Klipper configuration by the start-up's MACHINE= at every boot
+    match keep_machine(&image, model)? {
+        Some(was) => say(&format!("the image's start-up said MACHINE={was}: set to {} for a {name} (usershare /app_startup.sh, that line only; \
+                                   the file as it was kept as app_startup.sh.scribbler-orig)", machine_value(model))),
+        None if machine_of(&image).is_none_or(|m| m.is_empty()) => {
+            say(&format!("note: the image's start-up names no MACHINE=: OpenCreator keeps the Klipper configuration it has (the Pro's where it has none), the simulated machine is the {name}"))
         }
-        _ => {}
+        None => {}
     }
     chip_firmware(model, &image, chips, &dir.join("fw"), say)?;
     let whose = config(model, &image, &dir.join("cfg"), say)?;
@@ -450,6 +449,83 @@ pub fn join_wifi(image: &Path, say: &dyn Fn(&str)) -> Result<()> {
     Ok(())
 }
 
+/// A text file into a file system of the eMMC, root's with `mode`, read back to be sure.
+fn put_text(fs: &disk::Fs, path: &str, text: &str, mode: &str) -> Result<()> {
+    let tmp = std::env::temp_dir().join(format!("scribbler-c5-text-{}", std::process::id()));
+    std::fs::write(&tmp, text)?;
+    let r = fs.write(path, &tmp);
+    let _ = std::fs::remove_file(&tmp);
+    r?;
+    fs.script(&[format!("sif {path} mode {mode}"), format!("sif {path} uid 0"), format!("sif {path} gid 0")])?;
+    if fs.read(path) != text.as_bytes() {
+        bail!("could not write {path} on the printer");
+    }
+    Ok(())
+}
+
+/// FlashForge's start-up on usershare (/usr/prog/app_startup.sh). Its MACHINE= line names the
+/// model (Creator5 or Creator5Pro), and OpenCreator's 10-klipper.sh reads it at every boot to
+/// write printer.model.cfg: the Pro's chamber heater, chamber fans and aux fan
+/// ([include printer.pro.cfg]) or not.
+pub const STARTUP: &str = "/app_startup.sh";
+/// The start-up as it was before its MACHINE= line was first changed here.
+pub const STARTUP_BACKUP: &str = "/app_startup.sh.scribbler-orig";
+
+/// The MACHINE= of FlashForge's start-up for a model: "Creator5Pro" for the Pro, else "Creator5".
+pub fn machine_value(model: &Value) -> &'static str {
+    if model["id"].as_str().is_some_and(|id| id.ends_with("-pro")) {
+        "Creator5Pro"
+    } else {
+        "Creator5"
+    }
+}
+
+/// `text` with its first MACHINE= line naming `machine` - that line only, the rest as it is;
+/// None where it has no such line or names it already. (The line as OpenCreator's sed takes it:
+/// spaces, MACHINE=, letters and digits.)
+fn with_machine(text: &str, machine: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut done = false;
+    for line in text.split_inclusive('\n') {
+        let rest = line.trim_start_matches([' ', '\t']);
+        if let (false, Some(after)) = (done, rest.strip_prefix("MACHINE=")) {
+            done = true;
+            let value: String = after.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            if value == machine {
+                return None;
+            }
+            out.push_str(&line[..line.len() - rest.len()]);
+            out.push_str("MACHINE=");
+            out.push_str(machine);
+            out.push_str(&after[value.len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    done.then_some(out)
+}
+
+/// At `create` and before each start (while it is off): the MACHINE= line of FlashForge's
+/// start-up set to the model chosen. Every eMMC comes from a printer, and OpenCreator follows
+/// what its start-up says: a Creator 5 Pro's image made into a Creator 5 would otherwise boot
+/// with the Pro's chamber heater and fans in Klipper (and the other way round). Only that line
+/// is changed; the file as it was first is kept beside it (app_startup.sh.scribbler-orig).
+/// Ok(Some(what it said)) when changed; nothing where the image's start-up has no MACHINE= line.
+pub fn keep_machine(image: &Path, model: &Value) -> Result<Option<String>> {
+    let fs = disk::Fs::open(image, "usershare").ok_or_else(|| anyhow!("the eMMC has no usershare partition"))?;
+    fs.settle()?;
+    let old = fs.read(STARTUP);
+    let text = String::from_utf8_lossy(&old).to_string();
+    let machine = machine_value(model);
+    let Some(new) = with_machine(&text, machine) else { return Ok(None) };
+    let was = text.lines().find_map(|l| l.trim().strip_prefix("MACHINE=")).map(|m| m.chars().take_while(|c| c.is_ascii_alphanumeric()).collect()).unwrap_or_default();
+    if fs.read(STARTUP_BACKUP).is_empty() {
+        put_text(&fs, STARTUP_BACKUP, &text, "0100644")?;
+    }
+    put_text(&fs, STARTUP, &new, "0100755")?;
+    Ok(Some(was))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +610,23 @@ mod tests {
         assert_eq!(with_adb_line(""), format!("#!/bin/sh\n{ADB_HOOK_LINE}\n"));
         assert_eq!(with_adb_line("insmod x.ko\n"), format!("{ADB_HOOK_LINE}\ninsmod x.ko\n"));
         assert!(with_adb_line(oc).contains(ADB_HOOK_LINE));
+    }
+
+    #[test]
+    fn machine_line_follows_the_model() {
+        let pro = serde_json::json!({"id": "flashforge-creator5-pro"});
+        let plain = serde_json::json!({"id": "flashforge-creator5"});
+        assert_eq!(machine_value(&pro), "Creator5Pro");
+        assert_eq!(machine_value(&plain), "Creator5");
+        // FlashForge's start-up (its first lines): that one line changed, the rest as it is
+        let ff = "#!/bin/sh\r\n\nWORK_DIR=/usr/prog\nMACHINE=Creator5Pro\nPID=0029\n\n\t/mnt/runFirmwareExe.sh ${MACHINE} ${PID}\n";
+        assert_eq!(with_machine(ff, "Creator5").unwrap(), ff.replace("MACHINE=Creator5Pro\n", "MACHINE=Creator5\n"));
+        assert_eq!(with_machine(ff, "Creator5Pro"), None);
+        let back = with_machine(ff, "Creator5").unwrap();
+        assert_eq!(with_machine(&back, "Creator5Pro").unwrap(), ff);
+        // the first only, its indent and what follows the value kept
+        assert_eq!(with_machine("  MACHINE=Creator5 # x\nMACHINE=Other\n", "Creator5Pro").unwrap(), "  MACHINE=Creator5Pro # x\nMACHINE=Other\n");
+        assert_eq!(with_machine("X=1\n", "Creator5"), None);
+        assert_eq!(with_machine("", "Creator5"), None);
     }
 }
