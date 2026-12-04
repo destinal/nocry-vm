@@ -8948,3 +8948,240 @@ tools/fetch-btt-eddy.sh's file into the cache (or users run it).
 
 Commits: f696dd1 (chip, USB, ROM), a7964ac (eddy kind, idle catch-up), 15a646e (launcher, library,
 mips line, README), 7a90a2c (usb_chip_link on DWC2), and this section.
+
+## Golden printers for more models: sv08-stock made; paused for the merge (2026-12-04)
+
+Brief: recipes and golden printers for the models that have none, in this order: SV08, Ender-3 V3
+KE, CR-10 SE, the K2 family, then the SPARKX i7/i8 and the Ender-3 V4. Paused at a clean point
+when the owner stopped all jobs for a merge. Scratch, run outputs and the proof scripts:
+~/scribbler-work/src/golden-more/ (proof.sh / proof2.sh: G-code steps timed, then run-test).
+Made with the installed scribbler (host/target/release/scribbler, built 2026-12-03 23:32 = main
+about 6a97648); the recipe was loaded from `<work>/recipes/sv08-stock.json`, a copy of the committed one.
+
+**Recipe sv08-stock** (host/core/recipes/sv08-stock.json; **not yet in recipe.rs SHIPPED** - add
+it and run `cargo test` (shipped_recipes_are_valid) when the merge is in): new printer with adb and
+shell, start, wait ready, Wi-Fi checked (`iw dev wlan0 link`: SSID scribbler), both chips'
+serials written into printer.cfg by Sovol's start script, the root file system grown (6.8G),
+/etc/board-release VERSION, G28, idle, stop. The SV08 has **no first-start pages and no
+self-check**: its knob LCD shows Klipper's status at once, Wi-Fi comes from the wifi.cfg stick,
+nothing on the printer asks anything. printer.cfg stays as Sovol ships it (no saved mesh;
+SAVE_CONFIG block has only `[probe] z_offset = 1.0`).
+- **SEEN: `golden make sv08-stock` 3m 32s** (start to Klipper ready 1m 54s, G28 1m 29s; host
+  load ~7-28, pinned to CPUs 0-7 with taskset, the printer shown in the launcher). Snapshot
+  **sv08-stock** kept. No speed-ups while made.
+
+**Proof of sv08-stock** (printer gold-proof-sv08 from=sv08-stock, fast_heat=on; host load 22-33
+during the first steps, 7-13 later; **kept, switched off, for the resume - delete it when done**):
+- Klipper ready from the golden printer (start to ready not timed cleanly), G28 269 s (load ~30).
+- QUAD_GANTRY_LEVEL (Sovol's macro first heats the bed to 65 C and checks it): 0.7275 mm ->
+  0.0028 mm in one round; > 900 s wall under load 30 - `scribbler gcode` gave up waiting for
+  Moonraker's answer at 900 s, the command itself finished. G28 Z 117 s.
+- BED_MESH_CALIBRATE **failed** after a few points: "Communication timeout during homing probe"
+  (load 9-13). This is the SV08's known failure on a busy host (models.json's "proven" for the
+  SV08 names it under NOT yet), not the recipe's; the trsync job is on it. **Not yet seen: the probed mesh, the print.** The
+  short print (square2.gcode: 2 layers of a 20 mm square, M190/M109, fast heating) was started by
+  run-test when the pause came - its result, if it ended, is in golden-more/sv08-proof2.out and
+  golden-more/sv08-proof/logs.
+- Odd: moonraker-obico on Sovol's image reaches app.obico.io from the emulated printer (a
+  one-time passcode appears in Klipper's messages every few seconds) - the printer's own service
+  on the user-mode network, nothing of ours.
+
+**Next (on resume)**: (1) start gold-proof-sv08 again, BED_MESH_CALIBRATE (if it times out again on
+a quiet host: report, and try once with a fixed slow-down by hand, said so), the print, delete it;
+add sv08-stock to SHIPPED, cargo test. (2) The KE: its first-start pages (272 x 480 window; the old
+tap list in ~/scribbler-work/src/ingenic-adb/scripts/ke-firststart.sh joined an open network - now
+the password "scribbler" must be typed on its keyboard: six keys a row, q w e r t y / u i o p a s /
+d f g h j k / l z x c v b at x 23 68 113 158 203 248, rows y 227 272 318 364; Ok/tick at (243,454);
+see ingenic-adb/pics/cr-pw.png), then its self-check; display-server's log names few pages on
+this build (load the changelanguage, agree the policy, wifi connect success, Load cloud user
+information, self_test_sw) - the others need "change". Then CR-10 SE (its pages differ from the
+KE's), K2 / K2 Pro (both from the cache's F021.img; no K2 Plus: "not yet" in models), then i7/i8, V4.
+
+## Further heaters and the chamber: [heater_generic], [heater_chamber], a chamber model (2026-12-03)
+
+A fork's `[heater_generic chamber_heater]` crashed Klipper with 5442 C: its sensor pin was
+simulated by nothing. Now every further heater is a real heater: its pin drives power into a
+thermal model and its thermistor reads that model; a chamber heater warms the chamber's air,
+which every chamber sensor reads.
+
+**Description** (cfg.rs `generic_heaters`; only where the configuration has such a section):
+- `"heaters"`: each `[heater_generic NAME]`, and each `[heater_chamber NAME]` that has a
+  `heater_pin` (sensor from its `sensor_pin` or `chamber_sensor_name`): `name` (Klipper's:
+  HEATER=name), `section`, `pin` (+ `heat_low` for "!"), `adc_mcu`/`adc_channel`, `sensor`
+  {`points`: three (C, ohm), `pullup`} - Klipper's built-in types as temperature_sensors.cfg
+  has them (EPCOS, both ATC Semitec, Generic 3950 = three points 25/100k 150/1770 250/230 - not a
+  beta -, NTC 100K beta 3950, Honeywell, NTC 100K MGB18 = beta 4100, SliceEngineering 450, TDK; a
+  beta type as three points on its curve at t0, t0+75, t0+175, read back as that beta curve) or a `[thermistor NAME]` (three points, or one
+  and a beta); an unknown type reads as EPCOS (a guess line names it); a bus sensor (MAX31865,
+  BME280 ...) is skipped. `role`: "chamber" (the name contains "chamber", or `[heater_chamber]`)
+  else "body"; `watts`, `k_per_watt`, `joule_per_k`.
+- `"chamber_fans"` (only with a chamber heater): the pins of each `[temperature_fan]` named
+  chamber or reading the chamber's sensor (`multi_pin: NAME` opened), with `low`.
+- Guesses, in the description's list: a chamber heater 200 W (no figure published by Creality
+  for the K2 Pro/Plus PTC heater; the K2 Plus is 1200 W in all, bed 800 W, hot end 100 W) - its
+  element 100 J/K and 0.5 K/W to the air (100 C above the air at full power, tau 50 s); a body
+  heater 40 W, 150 J/K, 2 K/W to the room (80 C above it, tau 300 s). The chamber: 4000 J/K, walls
+  4 W/K, bed 0.7 W/K, each hot end 0.05 W/K, all its fans together 12 W/K.
+- The heaters' sensors leave `unwired_sensors` by themselves (adc_mcu/adc_channel; its test updated).
+- Machine file: slots `heaters` (kind heater, use generic, part heater/generic - a new library
+  file) and `chamber_fans` (kind fan, use chamber, part fan/fan), before "fans"; ids are Klipper's
+  names (`chamber_heater`, `chamber_fan`, `chamber_fan_2`); further heaters are not tool heads.
+  K2 Pro round trip (SCRIBBLER_MACHINE_FILE=1) identical.
+
+**Model** (printer_boards.c, "further heaters and the chamber"):
+- A further heater is a lump as the hot end's (heater_advance_to): toward S + P*R while on,
+  toward S while off, tau = R*C, fast heating (HeatRun) as theirs. S: the room for a body, the
+  chamber's air for a chamber heater.
+- The chamber's air T, one lump C:
+  C dT/dt = sum_chamber heaters (T_el - T)/R_el + G_bed (T_bed - T) + G_hot sum (T_hot - T)
+            - (G_wall + G_fans * running/n) (T - T_room)
+  in steps of at most 1 s, each exact toward its own balance; the elements advanced in the same
+  steps against the air. With no heater: 15 % of the bed's rise as before (room + 0.15 (bed -
+  room)), but now with a time constant of ~14 min (4000 J/K / 4.75 W/K) instead of at once - a
+  change for every model with a chamber sensor (K1, K1C, K1 Max, K2, K2 Pro, K3).
+- Every chamber sensor reads the air: the description's "chamber" on its EPCOS curve, a chamber
+  heater's own sensor on its own curve - except where it is the chamber's input too (the K2 Pro's
+  PC5: one thermistor that three sections read with two curves), read on the chamber's curve, so
+  the heater_generic reads a little off as on the real printer.
+- Fast heating (opt-in): the element as the bed; the air faster by the element's boost while that
+  heat-up is boosted; heat_scale for the air always.
+- Across emulators: the air is worked out by the first chamber heater's emulator (else the
+  chamber sensor's); the World carries it, the heaters' temperatures (gen_temp[NGENERIC = 4]) and
+  the chamber fans' bits - three fields APPENDED AT THE END of World (for the versioned World of
+  phase 2). A 1 s timer only where a heater's pin and sensor, or the chamber and one of its
+  parts, are on different chips: on no model now (no timer anywhere today).
+- `scribbler status`: "heaters" [{name, temp}] and "chamber" - only on printers with further heaters.
+
+**SEEN** (private qemu-system-arm build; NO speed-ups - fast heating off, real heating; printer
+"heaters-k1c" from gold-k1c-stock, deleted): its printer.cfg + `[heater_generic chamber_heater]`
+(heater PC12, Generic 3950 on PA4, control pid, `[verify_heater chamber_heater]` check_gain_time
+600 heating_gain 1 - Klipper's default 20 s / 2 C fails ANY chamber heater, real ones too: Creality
+uses 345600) + `[heater_generic dryer]` (body; PC13, EPCOS on PA5, watermark). The K1C's own
+`[temperature_sensor chamber_temp]` (PC5) and `[temperature_fan chamber_fan]` (PC0, on PC5: a
+chamber fan, target set to 60 for the test).
+- Klipper ready; SET_HEATER_TEMPERATURE HEATER=chamber_heater TARGET=45: chamber 24 -> 44.5 in
+  ~15 min wall (the emulators ran 1.34x slowed: ~11 min of machine time; ~1.1-1.8 C/min,
+  element ~135 C); chamber_temp followed; `TEMPERATURE_WAIT SENSOR="heater_generic chamber_heater"
+  MINIMUM=44.5` completed.
+- `PID_CALIBRATE HEATER=chamber_heater TARGET=45` completed: Kp 68.9, Ki 0.232, Kd 5126 (Tu 595 s:
+  each relay cycle ~10 min - the air's large time constant; Creality's commented K2 values are
+  Kp 37 Ki 0.18 Kd 280, i.e. their chamber reacts faster than this model; they ship watermark).
+- Off: 44.5 -> 40.0 C in 5 min, toward the room (tau ~14 min); not waited to the end.
+- Body heater: TARGET=60, `TEMPERATURE_WAIT ... MINIMUM=59.5` in 184 s; the chamber did not feel it.
+- Reading check after the Generic 3950 fix (51259b7): at 35 C heater_generic 35.00, chamber_temp
+  35.01, the simulator's air 35.02 (before the fix the Generic 3950 sensor read 0.45 C high at 37).
+- describe-all byte-identical except k2pro (+heaters, +chamber_fans, +2 guesses - intended);
+  K2 Plus's three configs (not in describe-all) gain the same with fan PA0; K3 unchanged.
+  cargo test 201 (and on an export of HEAD + the patch); `cargo check --target
+  x86_64-pc-windows-gnu` clean; stand-alone printer_boards test 66 ok; machine-file round trip
+  of the K2 Pro identical. Only qemu-system-arm built (private dir); nothing installed.
+
+**Left**
+- **The K2 Pro (and K2 Plus) not run** (stopped by the pause): its stock chamber heater (PC12,
+  sensor PC5 = chamber_temp = chamber_fan's), M141/M191 (`SET_HEATER_TEMPERATURE
+  HEATER=chamber_heater TARGET=S [WAIT=1]` with the chamber fan's target 0 = off in Creality's
+  temperature_fan, and `SET_TEMPERATURE_FAN_SWITCH`) - expected to work as on the K1C; on PC5 the
+  heater_generic reads on the beta-4100 curve what the simulator answers on EPCOS: a little off,
+  as on the real printer. A fresh K2 Pro is enough (no golden one); its chamber_fan (PB1, PB3) and
+  heater_fan chamber_fan (is_ptc_fan, the PTC's own blower: not simulated) were not exercised.
+- K3: its `[heater_chamber chamber]` names no heater pin (accessory: True, outer-loop fans) - not
+  simulated; Creality's klippy module for it was not read.
+- `control` words for further heaters (sensor open, heater dead) are not offered (World bits exist
+  by slot 5+); the heater_fan with is_ptc_fan is not modelled; a body heater loses heat to the
+  room even inside an enclosure.
+- Install: qemu-system-arm (and -aarch64) rebuilt; World grew three fields at its end: restart
+  printers whole after the install.
+- 3cc8992's status block landed inside the kit's `if` (a -U0 hunk shifted when another job's hunk
+  was left out); 51259b7 fixed it. Lesson: after `git apply --cached --unidiff-zero` of a filtered
+  patch, diff the staged file against the working file (`git diff --cached` vs `git diff`) for
+  the hunks kept.
+
+**For phase 2 (part instances)**: each "heaters" entry is one part already (kind heater, use
+generic, part heater/generic, id = Klipper's name) with its pin, its sensor (an analogue input
+and a curve - a thermistor part of its own in phase 2: `thermistor/<type>` with the points) and
+its figures; "role" becomes the part's mount: `chamber` (the chamber's air - itself a part, the
+enclosure, with C, wall and fan conductances, bed and hot-end couplings) or a body of its own
+(`mount: body` with C and R). The chamber's fans are fan parts with a `moves_air_out` use. In the
+simulator the Heater array and the chamber are already sized by the description; World v2 should
+carry heaters as a table (today: gen_temp[4], chamber_temp, chamber_fans_on appended at the end
+of World), and the chamber's sensors should become a list of "reads chamber air" inputs instead
+of the description's single "chamber" plus heaters' own.
+
+Commits: 3cc8992 (description, machine file, simulator, README), 51259b7 (status block out of the
+kit's if; Generic 3950), and this section.
+
+## Simulated chips, follow-up: the bed chip's clock, input shaping, SimpleAF's Kalico chips (2026-12-04; paused, not finished)
+
+Work folder: ~/scribbler-work/src/simchipfu-work (my own qbuild, target and `s` wrapper; patches in
+git/, runs in runs/). (~/scribbler-work/src/simchip2-work belongs to the other simulated-chips
+job: the two jobs used the same folder name by accident until 23:20.)
+
+**1. The K1 family's bed chip clock (6a97648).** The emulated GD32E230 ran Creality's bed
+firmware's Klipper clock at 36 MHz against its stated 72 (chip-check: 0.4998). Why: every
+Creality bed0 build from 2023 to 2026 runs the chip at 72 MHz (PLL HXTAL x9, AHB/APB /1; its
+USART divisor 313 = 72 MHz / 230400), writes TIMER2's PSC 1 then UPG, and states CLOCK_FREQ 72 MHz.
+By the GD32E23x manual (timer clock = AHB at APB /1; PSC taken at the update event) that is
+36 MHz, which the model did. But a real K1 on Creality's firmware measures leveling_mcu at
+freq=71831899 (Creality forum thread 43411, klippy stats), while Kalico's bed build (PSC 0,
+channel-0 compare) runs at 72 MHz on a real K1 (pellcorp's own support logs: no "configured
+for 72Mhz but running at" warning, which his Kalico f749c3b7 prints at ready). Both firmwares'
+clock set-up and RCU accesses are identical instruction for instruction, the manual has no
+timer-multiplier bit, and a prescaler shadow cannot explain it (UPG follows the PSC write;
+UPDIS=1 would stop Creality's own timer interrupts). So the model follows the measurements
+(option B, approved): used Creality's way (update interrupt, CAR as the next compare, the
+count running past CAR), the E230's count runs at twice PSC_CLK; Kalico's way is unchanged.
+chip-check: Creality 0.9997, Kalico 1.0000. Printers changed: every printer whose E230 runs
+Creality's bed firmware - K1, K1C, K1 Max, K1 SE (stock 1.3.x) and the K1 family on the CFS-C
+line (their bed0_110_G21 builds all have PSC 1); SimpleAF printers (Kalico in the bed chip)
+not. Seen on an emulated K1C (fresh from k1c-stock, fast heating): leveling_mcu freq=71999888;
+G28 Z ends 5.877 / 5.802 / 5.838 (simulated 5.82, old emulated 5.83); a probed mesh
+0.169-0.252 mm (simulated: 0.180-0.204); the 3-layer square's first layer at 0.077-0.095 mm
+(simulated chips, same build: 0.113-0.120; old emulated: 0.160-0.164). So emulated and
+simulated now agree within the emulated probe's run-to-run spread (+-0.04 mm), not "within a
+step"; the simulated bed's stiffness / noz_ex_com were NOT retuned. Once (host load 23-27, slow
+factor 4-5) an emulated G28's coarse probe came out at -22.9 / 0.14 / 0.39 mm, the mesh after it
+read 1.5 mm everywhere and Creality's step-loss check raised key526 - not seen again in four
+G28s. Golden snapshots: none hold a probe-derived Z (k1c-stock has no saved mesh; G28 probes
+each time), so none need remaking for the clock; their notes and the k1c-stock recipe's "about"
+still say input shaping ends in key:2000 (now it should pass - see 2).
+
+**2. Input shaping "Move queue overflow" (ec3df53).** The cause: the K1 board's chip lines
+passed bytes at once; Klipper times each move to arrive just as a queue place frees, by the
+line's speed, so during a resonance test moves arrived early - the K2's old fault, cured on the
+T113 board by `line_rate` ("not tried on the Ingenic boards"). Now boards.json's "k1" has
+"line_rate": true (every K1-family printer; command lines gain line-rate=on); the E230's USART
+clock is 72 MHz so its line is paced too; a simulated chip gets the dictionary's SERIAL_BAUD
+(gd32_sim_baud, kept through a reset) and is paced like a firmware. SEEN: SHAPER_CALIBRATE
+AXIS=X completes - simulated K1C ei 63.8 Hz, emulated K1C ei 64.0 Hz (5..133 Hz, no overflow);
+emulated G28 x3 + mesh + print with no "Timer too close", no lost communication, bytes_invalid 0.
+NOT yet run: the factory self-check on a fresh K1C from firmware (does the input-shaping step
+pass, and what follows it - on the K1 Max auto leveling and then the AI item); Y axis.
+
+**4. SimpleAF's chips (Kalico) simulated (9d1cd82, ccd83cc).** New qemu/hw/arm/klipper_sim_kalico.c.inc:
+config_hx711s / add_hx711s / query_hx711s / query_hx711s_status (four gauges read together,
+4-byte counts, 48-byte sensor_bulk_data), hx711s_attach_load_cell_probe, config_load_cell_probe /
+load_cell_probe_set_range / _home / _query_state (sum vs tare x grams_per_count Q2 against
+trigger_grams, safety range -> error reason, the trigger sample's clock), config_sos_filter and
+sos_filter_set_* (floating point), spi_set_sw_bus, the newer sensor_bulk_data/status for the
+ADXL345 and Kalico's clockless query_adxl345; Kalico's move counts (3949/1914/1650). The engine
+now tries every table entry of a command's name (forms differ by arguments). Written from the
+dictionaries and what Kalico's host modules send - no firmware code. Engine test test_kalico.
+SEEN (k1c-simpleaf, chips=simulated, fast heating): Kalico ready on all three chips, no
+frequency warning; G28; BED_MESH_CALIBRATE with the load cell probe and tap analysis: 25 points,
+0.0245..0.0277 mm. NOT working yet: a print's G28 fails twice in a row with "!! Early homing
+trigger on second home!" (Kalico's check on the sensorless X/Y second home after "needs rehome:
+True") - the first G28 after start passed. Next: compare with the same printer emulated (does
+emulated SimpleAF pass a second G28?), then the simulated DIAG / endstop sampling on the second
+approach (endstop_home sample_count, the stall's release when the motor backs off).
+
+**Not done (in order):** the SimpleAF second-home fault; 3. K1 / K1 Max / K1 SE on simulated
+chips (their bed0/mcu0/noz0 files are the K1C's - fw/K1 is shared - so no new commands; the K1 SE
+here has all three chips and the same prtouch_v2 on leveling_mcu): k1-se-stock with
+chips=simulated, a fresh K1 and K1 Max from firmware with hardware=simulated; the fresh K1C
+self-check; 6. CPU emulated vs simulated (cpu.py in the work folder; idle and first layer).
+5 (the window's switch list) moved to the other simulated-chips job.
+
+Printers of mine: scf-saf (SimpleAF K1C, simulated chips, from k1c-simpleaf) - stopped, kept.
+Regression: engine test 141 checks; PRINTER_BOARDS_TEST 66; cargo test green (after the two
+command-line test updates); `cargo check --target x86_64-pc-windows-gnu` clean; describe-all
+byte-identical (24 files; line_rate is in boards.json, not the description).
