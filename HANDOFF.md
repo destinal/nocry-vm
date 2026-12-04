@@ -9738,3 +9738,92 @@ x86_64-pc-windows-gnu` clean; describe-all byte-identical for every model and th
 - The rotor's inertia/friction are guesses; at 30000 mm/s^2 and 600 mm/s nothing was lost in these
   runs, but a slip shows as World != toolhead (status x/y vs Klipper) - look there first.
 - The image has no firmwareRes/config; a printer made from an owner's eMMC would have FlashForge's.
+
+## Tweak skip_setup: skip the first-start pages and calibration (2026-12-04)
+
+An opt-in tweak, less faithful than the printer: OFF unless chosen, every time. A printer made
+from its maker's firmware starts at its home screen, ready, without the first-start guide and the
+device calibration / self-check. Where: the New printer dialog's checkbox "Skip the first-start
+pages and calibration (a tweak: less faithful)" (unticked for every new printer, enabled only for
+a new printer from the firmware of a model it is worked out for, with what it skips), `create NAME
+MODEL [FILE] skip_setup=on`, and on a switched-off printer the Tweaks tab or `set|tweak ID
+skip_setup=on|off`. While on: the window's status bar says "Tweaks on: ... Skip the first-start
+pages and calibration" (tooltip: what was written), `status` has tweaks_on and first_start,
+run-test's result lists skip_setup=on among the speed-ups. A printer made without it is untouched:
+nothing is written. Code: host/core/src/first_start.rs; tweaks.json/tweaks.rs (new layer "image":
+written into the storage while the printer is off; "applies": {"models"}); machine.rs (create
+option, set_settings, status, models_listed's skip_setup); gui/main.cpp.
+
+What it writes - what the firmware's own pages and calibration leave in storage, found by
+comparing the golden printer with a new one and in the firmware's code, nothing else:
+
+- **Snapmaker U1** (oem partition, /oem/printer_data/config): gui_config.json (guide_pass 1,
+  top_cover_guide 1, wifi_opened 1, offset/bedmesh/shaper_pass 1 - byte-for-byte the content
+  u1-stock has; an existing file is merged); snapmaker/extruder_base_position.json: the first
+  head's nozzle in the bed's hole as Snapmaker's XYZ_OFFSET_CALIBRATE measured it on u1-stock
+  (12.997671/234.500478/-2.684583), each other head that minus its simulated offset from the
+  description (docks.heads[].offset, cfg.rs) - within 0.002 mm of what u1-stock measured for heads
+  2-4; Klipper takes the tool G-code offsets from the differences (SEEN: T1..T3 homing_origin
+  -0.135/0.130/-0.040, 0.135/-0.050/0.060, -0.085/-0.130/-0.090); snapmaker/bed_mesh_default.json:
+  13x13 flat at 0.089359 mm (the mean of u1-stock's 169 points, 0.08875..0.089583 on the flat
+  simulated bed; Snapmaker's firmware zero-references it anyway); snapmaker/input_shaper.json: mzv
+  53.4 Hz X / 44.0 Hz Y (u1-stock's result against the simulated 52/43 Hz resonances). The Wi-Fi
+  network as every U1 (join_wifi). Not written: the cloud region ("int") the guide sends to unisrv
+  - it lives in printer_data/mqtt/client.json beside the LAN access code. Off: those four files
+  removed, as Snapmaker's restore-factory.sh removes them.
+- **K1C, K1 SE** (1.3 line; userdata, /usr/data): creality/userdata/config/system_config.json
+  user_info language 1, agree_privacy 1, self_test_sw 0 (first-boot defaults 1/0/1, from
+  master-server's log on k1c-stock). Their self-check keeps no measurement (heating and fan items
+  keep nothing; input shaping ends in key:2000 on these emulated printers, so printer.cfg stays the
+  firmware's - as on k1c-stock and k1-se-stock). A new printer's userdata is blank (the firmware
+  mke2fs's it at the first start when it does not mount): it is formatted here (ext4) and the file
+  holds user_info only; master-server completes it at the first start (device_info from sn_mac,
+  the other defaults) - SEEN, the result has the same keys and values as k1c-stock's apart from
+  the printer's own identity. On a printer started before, its file (ext2 by the firmware's
+  mke2fs) is merged - SEEN written and e2fsck-clean. Off: the first-boot values back. Wi-Fi is NOT
+  joined by the tweak on the K1 family (that would mean writing a wpa_supplicant network into the
+  image): use network=ethernet, as k1c-stock does, or join on the screen.
+- Not worked out: the K1 (no golden printer: whether its self-check keeps a shaper is not known),
+  the K1 Max (its 1.3 self-check never ends - AI camera item; it would keep a shaper and a mesh),
+  the CFS-C line (seed.sh empties userdata at the first start), the K3, the Hi and the rest.
+
+**SEEN** (private CLI and GUI builds, nothing installed; printers started through the owner's
+launcher, --start; host load 10-20):
+- U1 "skip u1" = `create "skip u1" snapmaker-u1 skip_setup=on adb=on` from Snapmaker's
+  2.1.2.159 file, fast_heat=on: Klipper ready 75 s after start, the screen's first page the home
+  page (gui.log: Push TAG View Home, no Guide page), "No new messages"; Settings > Wi-Fi shows
+  "scribbler" joined; Settings > About > Firmware Version > Local Update reachable ("Insert USB
+  flash drive first."); G28; T1, T2, T3, T0 with the offsets above, bed_mesh profile "default"
+  loaded; SET_INPUT_SHAPER reports mzv 53.4/44.0; **the two-colour test print (u1-square-2.gcode,
+  run-test with SET_PRINT_PREFERENCES BED_LEVEL=0 - the saved mesh - and SET_PRINT_USED_EXTRUDERS
+  EXTRUDERS=0,1) complete: 318 s printing / 562 s wall, errors [], speedups [fast_heat=on,
+  skip_setup=on]**. Then its oem against u1-stock's: gui_config.json, persistent/*,
+  extruder_pid_parameters, flow_calibrator, product_info and every .cfg identical; base positions
+  and shaper as said; only in u1-stock printer-20261203_151540.cfg (a backup identical to
+  printer.cfg); only in mine purifier.json, left_filament_feed.json, print_task_2.json, usb.ids
+  (from the print). `tweak skip-u1 skip_setup=off` then `=on` on the off printer: the files
+  removed and written again (the guide's return after off: not started to see).
+- K1C "skip k1c" = `create "skip k1c" k1c skip_setup=on adb=on shell=on`, network=ethernet,
+  fast_heat=on: Klipper ready 67 s; display-server's first page "homnormal" (no language page);
+  "New version is found" offered over Ethernet as on k1c-stock - Cancel; home screen.
+  **square10.gcode (a 20 mm square, START_PRINT EXTRUDER_TEMP=220 BED_TEMP=60, Creality's own
+  START_PRINT with its probing) by run-test: complete, 53 s printing / 698 s wall, errors [],
+  speedups [fast_heat=on, skip_setup=on]**. system_config.json after the start: language 1,
+  self_test_sw 0, agree_privacy 1, device_info completed by master-server; `tweak skip_setup=off`
+  then `=on` on the off printer: 1/0 back, then 0/1. (Earlier, the same with a hand-made ext2
+  userdata and a partial file: the same result, and the merge into a firmware-made ext2 file
+  system written e2fsck-clean.)
+- New printer dialog (private GUI, own Xvfb, --selftest-new): the checkbox for the U1 with what
+  it skips, unticked; the same for the K1C; greyed "Not worked out for this printer yet." elsewhere. Printer
+  window: the status bar's "Tweaks on: Fast heating on (20x) · Skip the first-start pages and
+  calibration".
+
+Checks: cargo test green (core 216), `cargo check --target x86_64-pc-windows-gnu` clean,
+describe-all byte-identical to the installed CLI, the GUI built (private gbuild).
+
+**Left**
+- K1, K1 Max (1.3 and CFS-C), K3, Hi: run their recipes' calibration on a golden printer first to
+  know what they keep (K3: nozzle offsets of four heads from the simulated rack; Hi: shaper and
+  mesh), then add a Kind in first_start.rs and the model id in tweaks.json.
+- K1 family on Wi-Fi: the network is not stored by the tweak (see above).
+- The U1's region is not set (cloud only).
