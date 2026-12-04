@@ -44,6 +44,10 @@ if ! grep -q "'n32g4xx.c'" hw/arm/meson.build; then
     sed "s/files('gd32f303.c', 'gd32h737.c', /files('gd32f303.c', 'gd32h737.c', 'n32g4xx.c', /" hw/arm/meson.build > hw/arm/meson.build.new
     mv hw/arm/meson.build.new hw/arm/meson.build
 fi
+# ... and before the Creator 5's Wi-Fi module (the RTL8821CU on USB) came
+if ! grep -q "'scribbler_rtl8821cu.c'" hw/misc/meson.build; then
+    echo "system_ss.add(when: ['CONFIG_USB', 'CONFIG_SCRIBBLER_WIFI_AP'], if_true: files('scribbler_rtl8821cu.c'))" >> hw/misc/meson.build
+fi
 # our own files: linked, so that edits in this repository are what gets built
 "$HERE/tools/link-qemu-tree.sh" "$WORK/qemu" "$HERE"
 
