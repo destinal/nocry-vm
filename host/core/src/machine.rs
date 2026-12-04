@@ -595,6 +595,15 @@ impl Machine {
     /// Before a start: the configuration with its mods, into the printer if it changed; the
     /// description. Returns something the user should know, if anything.
     pub fn prepare(&self) -> Result<Option<String>> {
+        // a Creator 5 made with adb: its early hook's adb line put back where OpenCreator's
+        // installer or an update of it wrote its own driver.sh (only while it is off: before it boots)
+        if self.meta["settings"]["adb"] == true && self.board().is_ok_and(|b| b.image_kind() == crate::flashforge::KIND) && !self.running() {
+            match crate::flashforge::keep_adb(&self.image()) {
+                Ok(true) => println!("adb: the line that starts it was gone from the early hook (/usr/prog/module/driver.sh, rewritten by OpenCreator's installer or an update): put back"),
+                Ok(false) => {}
+                Err(e) => eprintln!("adb: the early hook could not be checked ({e:#}): adb may not start"),
+            }
+        }
         if self.config_volume().is_none() && !self.running() {
             // printer.cfg as the printer left it: what it saved last may be only in the journal
             // of a file system it did not unmount (`disk::Fs::settle`; a failure there stops

@@ -349,6 +349,40 @@ esac
 exit 0
 ";
 
+/// The early hook `hook` with the adb line as its second (after its #! line), or as its first.
+fn with_adb_line(hook: &str) -> String {
+    match hook.split_once('\n') {
+        Some((first, rest)) if first.starts_with("#!") => format!("{first}\n{ADB_HOOK_LINE}\n{rest}"),
+        _ if hook.is_empty() => format!("#!/bin/sh\n{ADB_HOOK_LINE}\n"),
+        _ => format!("{ADB_HOOK_LINE}\n{hook}"),
+    }
+}
+
+/// Before each start of a printer made with adb (switched off): the adb line put back into the
+/// early hook where it is gone - OpenCreator's installer and its updates write a driver.sh of their
+/// own. Ok(true) when it was put back; nothing where adb's start-up script is not on usershare.
+pub fn keep_adb(image: &Path) -> Result<bool> {
+    let fs = disk::Fs::open(image, "usershare").ok_or_else(|| anyhow!("the eMMC has no usershare partition"))?;
+    if fs.read(&format!("{ADB_DIR}/adb.sh")).is_empty() {
+        return Ok(false);
+    }
+    let hook = String::from_utf8_lossy(&fs.read(ADB_HOOK)).to_string();
+    if hook.contains(ADB_HOOK_LINE) {
+        return Ok(false);
+    }
+    let text = with_adb_line(&hook);
+    let tmp = std::env::temp_dir().join(format!("scribbler-c5-hook-{}", std::process::id()));
+    std::fs::write(&tmp, &text)?;
+    let r = fs.mkdirs("/module").and_then(|_| fs.write(ADB_HOOK, &tmp));
+    let _ = std::fs::remove_file(&tmp);
+    r?;
+    fs.script(&[format!("sif {ADB_HOOK} mode 0100755"), format!("sif {ADB_HOOK} uid 0"), format!("sif {ADB_HOOK} gid 0")])?;
+    if fs.read(ADB_HOOK) != text.as_bytes() {
+        bail!("could not put the adb line back into {ADB_HOOK}");
+    }
+    Ok(true)
+}
+
 /// nocry-adbd onto usershare of a printer's new eMMC (a copy: the dumps or image it was made
 /// from are not touched), started from FlashForge's early hook.
 pub fn add_adb(image: &Path, adbd: &Path, say: &dyn Fn(&str)) -> Result<()> {
@@ -374,11 +408,7 @@ pub fn add_adb(image: &Path, adbd: &Path, say: &dyn Fn(&str)) -> Result<()> {
     put(&format!("{ADB_DIR}/adb.sh"), ADB_SERVICE.as_bytes(), "0100755")?;
     let hook = String::from_utf8_lossy(&fs.read(ADB_HOOK)).to_string();
     if !hook.contains(ADB_HOOK_LINE) {
-        let text = match hook.split_once('\n') {
-            Some((first, rest)) if first.starts_with("#!") => format!("{first}\n{ADB_HOOK_LINE}\n{rest}"),
-            _ if hook.is_empty() => format!("#!/bin/sh\n{ADB_HOOK_LINE}\n"),
-            _ => format!("{ADB_HOOK_LINE}\n{hook}"),
-        };
+        let text = with_adb_line(&hook);
         fs.mkdirs("/module")?;
         put(ADB_HOOK, text.as_bytes(), "0100755")?;
     }
@@ -494,5 +524,15 @@ mod tests {
         let mut v = vec!["1.3.0".to_string(), "1.10.0".into(), "1.9.9".into()];
         v.sort_by(|a, b| version_key(b).cmp(&version_key(a)));
         assert_eq!(v, ["1.10.0", "1.9.9", "1.3.0"]);
+    }
+
+    #[test]
+    fn adb_line_into_the_hook() {
+        // OpenCreator's own driver.sh (as its installer writes it): the line second, after #!
+        let oc = "#!/bin/sh\n# Run by the stock rootfs's S11\nLOG=/tmp/early.log\n";
+        assert_eq!(with_adb_line(oc), format!("#!/bin/sh\n{ADB_HOOK_LINE}\n# Run by the stock rootfs's S11\nLOG=/tmp/early.log\n"));
+        assert_eq!(with_adb_line(""), format!("#!/bin/sh\n{ADB_HOOK_LINE}\n"));
+        assert_eq!(with_adb_line("insmod x.ko\n"), format!("{ADB_HOOK_LINE}\ninsmod x.ko\n"));
+        assert!(with_adb_line(oc).contains(ADB_HOOK_LINE));
     }
 }
