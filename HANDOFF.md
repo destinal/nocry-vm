@@ -10188,3 +10188,47 @@ chased). Nothing installed into vm/build.
 
 Commits: d0226f3 (LIS2DW roll-back, "hz"), 368f50a (N32G455 SPI + vectors), e7a6611 (describer),
 b58ba13 (provenance), and this section.
+
+## The watches and a busy host: stall watch, board watch, trsync renewal (2026-12-04)
+
+The owner's item: printers sat at 20 ("speed 5 %") whenever the PC was busy - the stall watch took
+host scheduling for stopped chips, the board watch took processors waiting for the host for busy
+ones. Work folder ~/scribbler-work/src/stall-job (NOTES.txt, r2/: patches, runs, emulator sets in
+r2/bins/, scripts in bin/). Printers of mine, all off and kept: stall-k1c (k1c-stock, fast_heat),
+stall-c5 (`create ... c5-emmc.img chips=ocfw adb=on`), u1-perf (u1-stock). Nothing installed.
+
+**Committed**
+- 04014b8 the stall watch (printer_boards.c stall_silent(), testable): a chip shows it runs by its
+  beat thread OR its processor's 1 ms tick (World.run_rt); each beat thread measures how late the
+  host wakes it (World.beat_late_us, peak decaying over 2 s); a silence counts only beyond 8 ms plus
+  the least of the OTHER chips' lateness. Message: "(a stall past X)". K1C: 200 ms SIGSTOPs caught
+  5/5 at rest (allowance 8.0-8.5 ms) and 5/5 + 3/3 under 8-14 busy loops (9.8-13.8 ms); under the
+  loops 0-1 other episodes per print where HEAD logged 61 (8.7-93.9 ms). Creator 5 G28: 0 stall
+  lines (5-9 before; its owner's 23-33 ms "stalls" reproduced on the old build).
+- 1412d97 the board watch (patch, cpu-timers.c section only): busy counts in full only while the
+  emulator's own CPU time over the same 10 ms (process_cpu_ns(): CLOCK_PROCESS_CPUTIME_ID,
+  GetProcessTimes on Windows - read, not built) is at least half a core per processor not halted.
+  K1C under load: "printer's computer busy" 0-5 of 15 samples (was 15/15 at 19-20). Shared tree's
+  system/cpu-timers.c carries it.
+- f0ce3d3 (c) trsync renewal due (kw_*): U1 back to back at load 5-8: G28 84.8 -> 70.7 s, factor
+  median 1.42 -> 1.15; mesh 155.4 -> 153.6 s, 1.41 -> 1.31; Klipper-late median 1.41 -> 1.14.
+- Checks: PRINTER_BOARDS_TEST 89/89; four emulators build; chip-check basics PASS (K1C GD32F303);
+  `scribbler timing --emulators` at rest unchanged (1.0000/1.0000, factor 1.00); every print and
+  probe complete, mesh -0.031..+0.062 on the K1C, no key526. The K1C mis-probe of 2026-12-03 did
+  not reproduce on any build (6 loaded runs).
+
+**Left (ranked)**
+1. The lag control ("your computer is busy") is now what holds a loaded printer up: K1C under 8
+   busy loops median 6-8 (max 11-17). Each chip's few-ms waits for the host raise it, and they
+   come too often for it to fall (below 0.5 ms for all chips). Two untested-in-proof variants in
+   r2/: pb.sl ("closing": hold while the worst chip catches up) and pb.sl2 (act on the lag that
+   lasts: a floor filter, LAG_LASTS_TICKS 32) - sl2 showed no clear gain at load 28 (noisy).
+2. The board watch's armed mode (a homing/probe open: each 10 ms window on its own, +10 %): the
+   Creator 5's board really computes (1.1 cores at rest, guest 30 % busy), so during G28 it still
+   climbs to 3-12 on bursts. Proportional (smoothed) handling while armed would need the i8's
+   homing failures (HANDOFF 2026-12-01) re-checked.
+3. A Creator 5 chip emulator ("eboard", N32G455) ended with exit status 0 once under host load 30+
+   (old build, no SIGSTOP; .err silent) and the run stopped the printer - not looked into; the Hi's
+   chip emulators did the same on a short SIGSTOP (2026-12-01).
+4. Lesson: my first sync script wrote through symlinks in a private tree into the shared checkout
+   (2026-12-03 23:46); bin/sync-head.sh now refuses links.
