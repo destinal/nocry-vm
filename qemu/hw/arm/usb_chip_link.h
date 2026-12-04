@@ -19,6 +19,11 @@
  *   'S'  a SETUP packet for the endpoint; 8 bytes
  *   'O'  an OUT packet for it; its data (the chip had said it would take one)
  *   'I'  the IN packet the chip had offered was taken
+ *   'W'  a piece of a new program for the chip's flash (its boot loader took one over USB: the
+ *        board's side played the chip's ROM DFU loader, see usb_chip_dfu()); 4 bytes of where
+ *        in flash (low first), then up to UCL_MAX_PACKET bytes
+ *   'F'  the new program is whole: 4 bytes, its length; the chip starts it (flash written from
+ *        its start, the rest erased, the chip reset).  Chips that know neither ignore both.
  *
  *   chip -> board
  *   'A'  the chip's USB port is alive (the controller is out of reset): the device is plugged in
@@ -38,6 +43,16 @@
 #define UCL_MAX_BODY    (5 + UCL_MAX_PACKET)
 
 enum { UCL_NAK = 0, UCL_VALID = 1, UCL_STALL = 2 };
+
+/*
+ * The chip behind a "scribbler-usb-chip" (found by its chardev's id, "usb-mcu") powered up with
+ * its BOOT0 pin high: it answers as its ROM's USB DFU loader (ST's DfuSe protocol, as dfu-util
+ * speaks it) instead of its firmware, as vid:pid with the flash layout given ("@Internal Flash
+ * /0x08000000/512*002Kg"); dfu=false: powered up as normal (out of the loader, if it was in).
+ * The program taken is sent to the chip ('W', 'F'), whose emulator keeps it (its "boot-flash").
+ * Returns false when there is no such device.  Only boards that wire the pins call it.
+ */
+bool usb_chip_dfu(const char *chardev, bool dfu, uint16_t vid, uint16_t pid, const char *layout);
 
 /* the receiving end of the socket: bytes in, whole messages out */
 typedef struct UclParser {

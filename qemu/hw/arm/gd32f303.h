@@ -258,6 +258,8 @@ int gd32_pin_pull(GD32State *s, int pin);               /* the chip's own pull r
 typedef struct Stm32Usb Stm32Usb;
 void stm32f103(GD32State *s, int index, Chardev *usb);
 void stm32_load(GD32State *s, const char *file);        /* the firmware: the chip's flash from its start */
+/* a new program over the USB cable ('W', 'F' of usb_chip_link.h; a chip's ROM DFU loader): true if it was one */
+bool chip_program_message(GD32State *s, char type, const uint8_t *body, unsigned len);
 void stm32_connect(GD32State *s, DeviceState *armv7m);
 void stm32_reset(GD32State *s);
 bool stm32_periph_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v);

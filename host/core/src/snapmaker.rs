@@ -1045,32 +1045,9 @@ fn unpack(update: &Path, dir: &Path, fresh: bool, say: &dyn Fn(&str)) -> Result<
 
     // the kernel and its device tree, out of the boot image
     let boot = rk.content("boot_a").or(rk.content("boot_b")).ok_or_else(|| anyhow!("the update has no boot image"))?;
-    let tree_len = be32(&read_at(&mut f, boot.at, 8)?, 4).min(boot.len).min(4 << 20);
-    let tree = read_at(&mut f, boot.at, tree_len as usize)?;
-    let images = fit_images(&tree, boot.len)?;
-    let data_of = |f: &mut File, kind: &str| -> Result<Vec<u8>> {
-        use sha2::{Digest, Sha256};
-        let i = images.iter().find(|i| i.kind == kind).ok_or_else(|| anyhow!("the update's boot image has no {kind}"))?;
-        if i.span.len > 256 << 20 {
-            bail!("the update's boot image is damaged");
-        }
-        let packed = read_at(f, boot.at + i.span.at, i.span.len as usize)?;
-        if i.sha256.as_ref().is_some_and(|s| s[..] != Sha256::digest(&packed)[..]) {
-            bail!("the update's boot image is damaged: its {kind} does not have the check sum stated for it");
-        }
-        match i.compression.as_str() {
-            "" | "none" => Ok(packed),
-            "lz4" => unlz4(&packed, 256 << 20).with_context(|| format!("unpacking the {kind} of the update's boot image")),
-            other => bail!("the update's {kind} is packed in a way this program does not know ({other})"),
-        }
-    };
-    let kernel = data_of(&mut f, "kernel")?;
-    // (an arm64 Linux image says so at byte 56)
-    if kernel.get(56..60) != Some(b"ARM\x64") {
-        bail!("the update's kernel is not a 64-bit ARM Linux image");
-    }
+    let (kernel, dtb) = boot_files(&mut f, boot.at, boot.len, "the update's boot image")?;
     std::fs::write(dir.join(KERNEL), &kernel)?;
-    std::fs::write(dir.join(DTB), data_of(&mut f, "flat_dt")?)?;
+    std::fs::write(dir.join(DTB), dtb)?;
     say(&format!("the kernel ({:.1} MiB unpacked) and its device tree", kernel.len() as f64 / 1048576.0));
 
     // the chips' firmware, for when the chips are emulated
@@ -1204,6 +1181,221 @@ fn put_adb(fs: &disk::Fs, scratch: &Path, adbd: &Path, service: &str) -> Result<
         bail!("could not put the adb daemon on the printer");
     }
     Ok(())
+}
+
+/// The kernel (unpacked) and its device tree out of a boot image (a FIT) at `at` in `f`.
+fn boot_files(f: &mut File, at: u64, len: u64, what: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+    use sha2::{Digest, Sha256};
+    let tree_len = be32(&read_at(f, at, 8)?, 4).min(len).min(4 << 20);
+    let tree = read_at(f, at, tree_len as usize)?;
+    let images = fit_images(&tree, len)?;
+    let mut data_of = |kind: &str| -> Result<Vec<u8>> {
+        let i = images.iter().find(|i| i.kind == kind).ok_or_else(|| anyhow!("{what} has no {kind}"))?;
+        if i.span.len > 256 << 20 {
+            bail!("{what} is damaged");
+        }
+        let packed = read_at(f, at + i.span.at, i.span.len as usize)?;
+        if i.sha256.as_ref().is_some_and(|s| s[..] != Sha256::digest(&packed)[..]) {
+            bail!("{what} is damaged: its {kind} does not have the check sum stated for it");
+        }
+        match i.compression.as_str() {
+            "" | "none" => Ok(packed),
+            "lz4" => unlz4(&packed, 256 << 20).with_context(|| format!("unpacking the {kind} of {what}")),
+            other => bail!("the {kind} of {what} is packed in a way this program does not know ({other})"),
+        }
+    };
+    let kernel = data_of("kernel")?;
+    // (an arm64 Linux image says so at byte 56)
+    if kernel.get(56..60) != Some(b"ARM\x64") {
+        bail!("the kernel of {what} is not a 64-bit ARM Linux image");
+    }
+    let dtb = data_of("flat_dt")?;
+    Ok((kernel, dtb))
+}
+
+// ---- the A/B slots: an update the printer made itself
+//
+// Snapmaker's updater on the printer (systemUpgrade.sh "upgrade soc", updateEngine) writes the
+// slot it is not running from - uboot, boot and system of _b when it runs from _a - marks that
+// slot in the boot control record in `misc` as the one to start, and restarts; the board's
+// U-Boot then starts the marked slot, and S99_bootcontrol marks it good. The emulator runs no
+// U-Boot (rk3562.c): the launcher does its part. At each start of the board's emulator (and
+// when the printer restarts itself after such an update, runner.rs) the record is read; when
+// it names the other slot than the one the printer's kernel came from, the kernel and its
+// device tree are taken out of that slot's boot partition, the Klipper configuration out of its
+// root file system, the kernel is told the slot (android_slotsufix, root=), and the printer's
+// record says what the firmware now is. A printer whose record names no slot (a new one: the
+// updater writes it only when it updates) or the slot it has starts as it always has.
+
+/// The boot control record: at 2 KiB into `misc` (Android's AvbABData as Rockchip's U-Boot
+/// keeps it): "\0AB0" (or four zeros, as the U1's updateEngine leaves it), versions, then at 8
+/// and 12 for slot a and b: priority, tries left, booted successfully; a CRC-32 (big-endian) of
+/// the 28 bytes before it at 28. After an update from slot a the U1's reads a 14/0/0, b 15/7/0.
+const AB_AT: u64 = 2048;
+
+/// In the printer's directory: the slot its kernel was taken from ("b"); none: slot a, as made.
+pub const SLOT_FILE: &str = "boot-slot";
+
+/// The slot the boot control record in the image's `misc` partition says to start: the bootable
+/// one (a priority, and tries left or booted before) of the higher priority, a before b. None:
+/// no record (a printer that has not updated itself) or none bootable.
+pub fn ab_slot(image: &Path) -> Option<char> {
+    let (misc, len) = disk::partition_range(image, "misc")?;
+    if len < AB_AT + 32 {
+        return None;
+    }
+    let mut f = File::open(image).ok()?;
+    let r = read_at(&mut f, misc + AB_AT, 32).ok()?;
+    ab_choice(&r)
+}
+
+fn ab_choice(r: &[u8]) -> Option<char> {
+    // (the printer's updateEngine writes it with no magic, all zeros: SEEN; Android's is "\0AB0")
+    if r.len() < 32 || (&r[..4] != b"\0AB0" && r[..4] != [0; 4]) || u32::from_be_bytes(r[28..32].try_into().ok()?) != crc32(&r[..28]) {
+        return None;
+    }
+    let slot = |n: usize| (r[8 + 4 * n], r[9 + 4 * n], r[10 + 4 * n]);
+    let bootable = |(priority, tries, ok): (u8, u8, u8)| priority > 0 && (tries > 0 || ok > 0);
+    let (a, b) = (slot(0), slot(1));
+    match (bootable(a), bootable(b)) {
+        (true, true) => Some(if b.0 > a.0 { 'b' } else { 'a' }),
+        (true, false) => Some('a'),
+        (false, true) => Some('b'),
+        _ => None,
+    }
+}
+
+/// The slot the printer's kernel (kernel.img, board.dtb) was taken from.
+pub fn current_slot(dir: &Path) -> char {
+    match std::fs::read_to_string(dir.join(SLOT_FILE)).ok().as_deref().map(str::trim) {
+        Some("b") => 'b',
+        _ => 'a',
+    }
+}
+
+/// The kernel's command line for the printer's slot: as the board's for slot a; for slot b the
+/// root file system of system_b and the slot's suffix, as U-Boot passes them.
+pub fn slot_append(dir: &Path, append: &str) -> String {
+    if current_slot(dir) != 'b' {
+        return append.to_string();
+    }
+    append.split(' ').map(|w| {
+        if w.starts_with("root=") {
+            "root=PARTLABEL=system_b".to_string()
+        } else if w.starts_with("android_slotsufix=") {
+            "android_slotsufix=_b".to_string()
+        } else {
+            w.to_string()
+        }
+    }).collect::<Vec<_>>().join(" ")
+}
+
+/// What the firmware in a slot is, after `switch_slot`.
+pub struct Switched {
+    pub version: String,
+    pub origin: Origin,
+    /// the printer had our adb daemon in its overlay (put back by the caller's choice)
+    pub adb: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+/// The printer's kernel, device tree and Klipper configuration taken out of `slot`'s partitions
+/// of its eMMC (the printer is off), the overlay of the old root file system cleared as the
+/// updater means it to be (it removed the debug switch that keeps it), and the slot noted.
+pub fn switch_slot(dir: &Path, slot: char, say: &dyn Fn(&str)) -> Result<Switched> {
+    let image = dir.join("disk.img");
+    let part = |name: &str| disk::partition_range(&image, name).ok_or_else(|| anyhow!("the printer's storage has no partition {name}"));
+    let (boot_at, boot_len) = part(&format!("boot_{slot}"))?;
+    let (root_at, _) = part(&format!("system_{slot}"))?;
+    let mut f = File::open(&image)?;
+    let (kernel, dtb) = boot_files(&mut f, boot_at, boot_len, &format!("the boot partition of slot {slot}"))?;
+    let cfg = squashfs_dir(&image, root_at, CONFIG_DIR)?;
+    if !cfg.iter().any(|(n, _)| n == "printer.cfg") {
+        bail!("the root file system of slot {slot} has no Klipper configuration ({CONFIG_DIR}/printer.cfg)");
+    }
+    let files = squashfs_files(&image, root_at, &VERSION_FILES)?;
+    let of = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| String::from_utf8_lossy(d).trim().to_string());
+    let (full, base, profile) = (of(VERSION_FILES[0]), of(VERSION_FILES[1]), of(VERSION_FILES[2]));
+    let version = full.clone().unwrap_or_default();
+    let number = version.split('_').next().unwrap_or("").to_string();
+    let origin = Origin::from_parts(if maker_full_version(&version) { &number } else { &version }, true, full.as_deref(), base.as_deref(), profile.as_deref());
+    // what of ours was in the old overlay: our adb daemon and its script
+    let fs = disk::Fs::open(&image, "oem").ok_or_else(|| anyhow!("the printer's storage has no oem partition"))?;
+    fs.settle()?;
+    let (adbd, service) = (fs.read(&format!("{UPPER}{ADBD}")), fs.read(&format!("{UPPER}{ADB_SCRIPT}")));
+    let adb = (!adbd.is_empty() && service.starts_with(b"#!/bin/sh\n") && String::from_utf8_lossy(&service).contains(ADBD)).then_some((adbd, service));
+    remove_tree(&fs, OVERLAY)?;
+    // (the kernel last: a switch cut off half-way is done again at the next start)
+    std::fs::write(dir.join(DTB), &dtb)?;
+    std::fs::write(dir.join(KERNEL), &kernel)?;
+    std::fs::create_dir_all(dir.join("cfg"))?;
+    for (name, data) in cfg.iter().filter(|(n, _)| n.ends_with(".cfg") && !n.contains(['/', '\\'])) {
+        std::fs::write(dir.join("cfg").join(name), data)?;
+    }
+    if slot == 'a' {
+        let _ = std::fs::remove_file(dir.join(SLOT_FILE));
+    } else {
+        std::fs::write(dir.join(SLOT_FILE), "b\n")?;
+    }
+    say(&format!("the printer starts from slot {slot} now ({}): its kernel and Klipper configuration taken from there; the old root file system's overlay cleared",
+                 if version.is_empty() { "no version file".to_string() } else { version.clone() }));
+    Ok(Switched { version, origin, adb })
+}
+
+/// Watches a running U1 for its restart into the other slot (the run's loop asks it now and
+/// then): the kernel's last line before a restart in the console's log, and then the boot
+/// control record naming the other slot than the one the printer runs from. The board's
+/// emulator itself restarts the kernel it was given; the run then starts the printer anew.
+pub struct RestartWatch {
+    log: std::path::PathBuf,
+    image: std::path::PathBuf,
+    dir: std::path::PathBuf,
+    at: u64,
+    tail: Vec<u8>,
+}
+
+impl RestartWatch {
+    /// For a printer made from an update file; None for any other.
+    pub fn new(m: &crate::machine::Machine, run: &Path) -> Option<RestartWatch> {
+        if m.board().ok()?.image_kind() != KIND {
+            return None;
+        }
+        Some(RestartWatch { log: run.join("console.log"), image: m.image(), dir: m.dir.clone(), at: 0, tail: Vec::new() })
+    }
+
+    pub fn into_other_slot(&mut self) -> bool {
+        const LINE: &[u8] = b"reboot: Restarting system";
+        let Ok(mut f) = File::open(&self.log) else { return false };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.at {
+            self.at = 0;
+        }
+        if len == self.at || f.seek(SeekFrom::Start(self.at)).is_err() {
+            return false;
+        }
+        let mut new = Vec::new();
+        if f.take(4 << 20).read_to_end(&mut new).is_err() {
+            return false;
+        }
+        self.at += new.len() as u64;
+        // (the line may come in two pieces: the end of what was read before goes with it)
+        let mut seen = std::mem::take(&mut self.tail);
+        seen.extend_from_slice(&new);
+        let found = seen.windows(LINE.len()).any(|w| w == LINE);
+        self.tail = seen[seen.len().saturating_sub(LINE.len())..].to_vec();
+        found && ab_slot(&self.image).is_some_and(|s| s != current_slot(&self.dir))
+    }
+}
+
+/// Puts our adb daemon back into the printer's `oem` (after `switch_slot`): its debug switch,
+/// the daemon, its script - as `install_update` does.
+pub fn put_adb_back(dir: &Path, adb: &(Vec<u8>, Vec<u8>)) -> Result<()> {
+    let image = dir.join("disk.img");
+    let fs = disk::Fs::open(&image, "oem").ok_or_else(|| anyhow!("the printer's storage has no oem partition"))?;
+    let tmp = dir.join("adbd.tmp");
+    std::fs::write(&tmp, &adb.0)?;
+    let r = put_adb(&fs, dir, &tmp, &String::from_utf8_lossy(&adb.1));
+    let _ = std::fs::remove_file(tmp);
+    r
 }
 
 #[cfg(test)]
@@ -1513,6 +1705,48 @@ mod tests {
         assert_eq!(images[1].span, Span { at: (tree.len() as u64).div_ceil(4) * 4 + 8, len: 16 });
         assert!(fit_images(&[0u8; 64], 64).is_err());
         assert!(fit_images(&tree[..tree.len() - 8], tree.len() as u64).is_err());
+    }
+
+    #[test]
+    fn which_slot_starts() {
+        // the record as the updater leaves it: slot a (priority 14, tries 0, booted), slot b (15, 7, not yet)
+        let record = |a: [u8; 3], b: [u8; 3]| {
+            let mut r = vec![0u8; 32];
+            r[..4].copy_from_slice(b"\0AB0");
+            r[4] = 1;
+            r[8..11].copy_from_slice(&a);
+            r[12..15].copy_from_slice(&b);
+            let c = crc32(&r[..28]);
+            r[28..32].copy_from_slice(&c.to_be_bytes());
+            r
+        };
+        assert_eq!(ab_choice(&record([14, 0, 1], [15, 7, 0])), Some('b'));
+        // as the U1's updateEngine wrote it (SEEN): no magic, a 14/0/0, b 15/7/0
+        let mut seen = vec![0u8; 32];
+        seen[8] = 0x0e;
+        seen[12] = 0x0f;
+        seen[13] = 0x07;
+        seen[28..32].copy_from_slice(&[0x8c, 0x63, 0x54, 0xae]);
+        assert_eq!(ab_choice(&seen), Some('b'));
+        assert_eq!(ab_choice(&record([15, 0, 1], [14, 7, 0])), Some('a'));
+        // b out of tries without having booted: a again
+        assert_eq!(ab_choice(&record([14, 0, 1], [15, 0, 0])), Some('a'));
+        assert_eq!(ab_choice(&record([0, 0, 0], [15, 0, 1])), Some('b'));
+        assert_eq!(ab_choice(&record([0, 0, 0], [0, 0, 0])), None);
+        // no record, or a damaged one: none (the printer starts as it always has)
+        assert_eq!(ab_choice(&[0u8; 32]), None);
+        let mut bad = record([14, 0, 1], [15, 7, 0]);
+        bad[9] ^= 1;
+        assert_eq!(ab_choice(&bad), None);
+        // the kernel's command line for slot b; for a, as the board's
+        let d = std::env::temp_dir().join(format!("scribbler-slot-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let append = "earlycon=x root=PARTUUID=614e0000-0000 rootfstype=squashfs ro android_slotsufix=_a vertype=rel";
+        assert_eq!(slot_append(&d, append), append);
+        std::fs::write(d.join(SLOT_FILE), "b\n").unwrap();
+        assert_eq!(current_slot(&d), 'b');
+        assert_eq!(slot_append(&d, append), "earlycon=x root=PARTLABEL=system_b rootfstype=squashfs ro android_slotsufix=_b vertype=rel");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

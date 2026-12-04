@@ -2008,6 +2008,43 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     Ok(id)
 }
 
+/// Before the board's emulator starts (the printer's run, runner.rs): a printer that updated
+/// itself starts from the slot its boot control record names (`snapmaker::switch_slot`), with
+/// its record saying what the firmware is now. Our adb (on a printer made with it) and the
+/// Wi-Fi network are put back as `install_update` puts them. True when it switched; a printer
+/// whose record names no slot, or the slot it has, is left exactly as it is.
+pub fn follow_slot(m: &mut Machine, say: &dyn Fn(&str)) -> Result<bool> {
+    let Ok(board) = m.board() else { return Ok(false) };
+    if board.image_kind() != crate::snapmaker::KIND {
+        return Ok(false);
+    }
+    let Some(slot) = crate::snapmaker::ab_slot(&m.image()) else { return Ok(false) };
+    if slot == crate::snapmaker::current_slot(&m.dir) {
+        return Ok(false);
+    }
+    let s = crate::snapmaker::switch_slot(&m.dir, slot, say)?;
+    if m.meta["settings"]["adb"] == true {
+        if let Some(adb) = &s.adb {
+            crate::snapmaker::put_adb_back(&m.dir, adb)?;
+            say("adb: the debug switch, the daemon and its script put back (the update had removed them)");
+        }
+        if m.meta["settings"]["network"] == "wifi" {
+            crate::snapmaker::join_wifi(&m.image(), &m.dir, true)?;
+        }
+    }
+    m.meta["firmware_version"] = json!(s.version.split('_').next().unwrap_or(&s.version));
+    m.meta["boot_slot"] = json!(slot.to_string());
+    if s.origin.makers() {
+        if let Some(o) = m.meta.as_object_mut() {
+            o.remove("firmware_says");
+        }
+    } else {
+        m.meta["firmware_says"] = json!(s.origin.says);
+    }
+    m.save()?;
+    Ok(true)
+}
+
 /// Installs a firmware update file on a printer that exists and is switched off, keeping the
 /// printer's own data (its settings, calibrations, files), as an update on the printer does:
 /// for printers made from an update file (the Snapmaker U1: `snapmaker::install_update`) - an
@@ -2029,6 +2066,12 @@ pub fn install_update(m: &mut Machine, update: &Path, say: &dyn Fn(&str)) -> Res
     }
     say(&format!("firmware: {}", update.file_name().unwrap_or_default().to_string_lossy()));
     let made = crate::snapmaker::install_update(update, &m.dir, say)?;
+    // the chips run the update's files now, not what their loader took before (as the printer re-flashes them at its next start)
+    if let Ok(d) = std::fs::read_dir(m.dir.join(crate::runner::CHIP_FLASH)) {
+        for e in d.flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
     let adb = m.meta["settings"]["adb"] == true;
     if adb && m.meta["settings"]["network"] == "wifi" {
         // (with the debug switch the screen keeps its networks in the overlay, which is new)

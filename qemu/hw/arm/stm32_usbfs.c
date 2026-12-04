@@ -48,12 +48,17 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
+#include <glib/gstdio.h>
 #include "qemu/units.h"
 #include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "system/cpu-timers.h"
 #include "qapi/error.h"
+#include "qemu/bswap.h"
+#include "exec/tb-flush.h"
+#include "system/runstate.h"
+#include "hw/core/cpu.h"
 #include "hw/core/irq.h"
 #include "gd32f303.h"
 #include "usb_chip_link.h"
@@ -355,8 +360,73 @@ static void cable_receive(void *opaque, const uint8_t *buf, int size)
     unsigned body;
 
     while (ucl_parse(&u->parser, &buf, &size, &body)) {
-        cable_message(u, u->parser.buf[0], u->parser.buf[1], u->parser.buf + UCL_HEADER, body);
+        if (!chip_program_message(u->chip, u->parser.buf[0], u->parser.buf + UCL_HEADER, body)) {
+            cable_message(u, u->parser.buf[0], u->parser.buf[1], u->parser.buf + UCL_HEADER, body);
+        }
     }
+}
+
+/*
+ * A new program for the chip, taken by its ROM's DFU loader on the board's side of the cable
+ * (usb_chip_link.c): 'W' pieces, then 'F' with its length.  As the loader's "leave": the flash
+ * written from its start, the rest erased, the chip reset into it - between two of its
+ * instructions (the processor must not be running code from the flash being replaced).
+ * One chip to an emulator: the program being put together is this emulator's.
+ */
+static uint8_t *new_program;
+static uint32_t new_program_len;
+
+static void program_install(CPUState *cpu, run_on_cpu_data data)
+{
+    GD32State *s = data.host_ptr;
+
+    memset(gd32_flash(s), 0xff, s->flash_size);
+    memcpy(gd32_flash(s), new_program, new_program_len);
+    tb_flush__exclusive_or_serial();
+    info_report("the chip's new program (%u bytes, from its DFU loader) starts", new_program_len);
+    g_clear_pointer(&new_program, g_free);
+    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+}
+
+bool chip_program_message(GD32State *s, char type, const uint8_t *body, unsigned len)
+{
+    uint32_t at, n;
+
+    if (type != 'W' && type != 'F') {
+        return false;
+    }
+    if (len < 4) {
+        return true;
+    }
+    at = ldl_le_p(body);
+    if (!new_program) {
+        new_program = g_malloc(s->flash_size);
+        memset(new_program, 0xff, s->flash_size);
+    }
+    if (type == 'W') {
+        n = len - 4;
+        if (at < s->flash_size && n <= s->flash_size - at) {
+            memcpy(new_program + at, body + 4, n);
+        }
+        return true;
+    }
+    if (at < 8 || at > s->flash_size) {
+        warn_report("a new program of %u bytes does not fit the chip's flash (%u): not started", at, s->flash_size);
+        g_clear_pointer(&new_program, g_free);
+        return true;
+    }
+    new_program_len = at;
+    if (s->boot_flash_path) {
+        /* kept: the launcher starts the chip with it from now on (runner.rs CHIP_FLASH) */
+        g_autofree char *tmp = g_strconcat(s->boot_flash_path, ".new", NULL);
+        g_autoptr(GError) err = NULL;
+
+        if (!g_file_set_contents(tmp, (const char *)new_program, at, &err) || g_rename(tmp, s->boot_flash_path) != 0) {
+            warn_report("the chip's new program could not be kept in %s: %s", s->boot_flash_path, err ? err->message : g_strerror(errno));
+        }
+    }
+    async_safe_run_on_cpu(CPU(s->armv7m.cpu), program_install, RUN_ON_CPU_HOST_PTR(s));
+    return true;
 }
 
 /* the chip's port is alive, or not: told when it changes, and anew to an end that has just come */

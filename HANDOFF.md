@@ -9426,3 +9426,119 @@ folder of dumps (unit test only: `flashforge::tests`).
 
 Checks: cargo test (core 210 passed), `cargo check --target x86_64-pc-windows-gnu` clean,
 describe-all byte-identical for every model.
+
+## The U1 updates itself from a USB stick: the chips' ROM DFU loader, the A/B slots; a stick for a file that is no disk image (2026-12-04)
+
+A user (Paul) on an emulated U1 (stock 2.1.2.159 after a night of calibration) tried to install
+paxx12's Extended Firmware U1_extended_2.0.0-paxx12-24_upgrade.bin (the stable release; base
+2.0.0.205) from a USB stick through the screen. (1) The window's "Plug in a file..." with the .bin:
+the updater saw nothing. (2) A folder stick holding it: the updater found it, then "Firmware
+update failed. Please restart the device." Commits 7d817bc (the stick) and this section's.
+Scratch: ~/scribbler-work/u1usb-job/ (bin/shot.sh: the framebuffer over adb; bin/tap.py, swipe.py:
+touches through the board's QMP; shots/; qemu-src/ + qemu-build/: a private QEMU tree copy at
+main's patch and its build; cc/: chip-check runs).
+
+**Cause of (2) - ours, not the firmware's.** Nothing compares versions (gui, unisrv,
+systemUpgrade.sh: a 2.1.2 -> 2.0.0 downgrade is allowed, and paxx12's docs revert to stock the
+same way). The screen runs `systemUpgrade.sh upgrade all /mnt/udisk/FILE` (log:
+/home/lava/printer_data/ota/N_DATE_system_upgrade_all.log): upfileUnpack check, Klipper stopped,
+unpack to /userdata/.tmp_upgrade, then `lava_io set MAIN_MCU_POWER=0 MAIN_MCU_BOOT=0`, power on,
+`lsusb -d 2e3c:df11` (GD32: 28e9:0189), `dfu-util -d ,2e3c:df11 -a 0 -s 0x8000000:leave -D
+at32f403a.bin`, BOOT0 back, power cycle, and the chip's iProduct must then end in the update's
+MCU_DESC. Our board did nothing with the lava-io lines and the chips had no ROM loader: "No
+supported MCU detected in DFU mode!" x3, the chip still 20261110105617-27a6d37c18, "Main MCU
+upgrade failed ... Upgrade abort" (exit 3) - Klipper already stopped, hence "restart the device".
+Never seen before because the rolling 2.1.2 build's chip files equal stock's (no flash needed),
+and install-update bypasses the updater. Even past the chips it would have failed next:
+updateEngine writes the other slot (uboot/boot/system _b, the boot control record in misc) and
+reboots, and the emulator always started kernel.img with root= system_a.
+**Cause of (1):** a raw "file" stick is the file as a disk image; an update .bin has no
+partition table or file system, so the U1 mounts nothing.
+
+**The stick (7d817bc, core usb.rs/fat.rs, cli, ffi nvm_usb_file_json, gui/usb.h).** A FILE with no
+MBR/GPT/FAT/exFAT/NTFS/ext/ISO start (`usb::disk_image`) becomes kind "file-stick": a FAT32 stick
+holding that one file (fat::build_file_with; size = file + 64 MiB), made at plug-in/start like a
+folder's, always read-only (no copy-back; image dropped at unplug/stop). CLI says so, `raw` overrides.
+The window asks: "Make a stick with this file" / "Plug in as a disk image" / Cancel (selftest words
+`usbfile PATH`, `usbfilepress stick|raw|cancel`). SEEN: the U1's Local Update list shows the .bin
+from such a stick (shots/d04, r02, f01).
+
+**The chips' ROM DFU loader** (qemu/hw/arm: rk3562.c, usb_chip_link.c/.h, stm32_usbfs.c, at32.c,
+gd32f303.h, printer_boards.c; host: board.rs "chips": {"dfu"}, boards.json rk3562, runner.rs).
+- rk3562.c `rk_lava_io`: GPIO0 C0 main power, C5 heads' power, C4 main BOOT0, GPIO3 A2/A5/A6/B1
+  HEAD_MCU0..3_BOOT (= e3, e2, e0, e1; active low in the tree, so lava_io "BOOT=0" drives the pin
+  high - SEEN: the loader answers). Only a power-up with BOOT0 high does anything; the chips'
+  power is otherwise not played (every normal start: no change).
+- usb_chip_link.c `usb_chip_dfu(chardev, dfu, vid, pid, layout)`: the board's end of that chip's
+  cable detaches the chip and answers as a DfuSe device itself (endpoint 0 only; device/config/
+  DFU functional descriptor 0x011a, transfer 2048; alt 0 "@Internal Flash  /0x08000000/512*002Kg",
+  heads 256*001Kg, GD32H757 256*004Kg - unverified; DNLOAD block 0 commands 0x21/0x41/0x92, data
+  blocks, GETSTATUS DNBUSY then DNLOAD-IDLE, zero-length DNLOAD = leave: MANIFEST, the device goes
+  50 ms later). The program goes to the chip's emulator as new link messages 'W' (offset + 64
+  bytes) and 'F' (length); chips that do not know them ignore them. Gated: s->dfu is NULL unless a
+  board called it (only the U1 does); SV08/Eddy paths unchanged.
+- chip side `chip_program_message` (stm32_usbfs.c, used by at32.c's OTG too): flash written from
+  0, rest erased, tb flush, reset (as gd32's boot_install); kept in the chip's `boot-flash` file
+  (printer_boards.c now hands boot-flash to a chip without bootloader=on). runner.rs `chip_flash`:
+  for a "dfu" board every chip gets boot-flash=<printer>/chip-flash/<chip>.bin and starts from it
+  when it is there (as the K1's loader). `install-update` empties chip-flash (the chips run the
+  update's files). Old emulators accept boot-flash without bootloader (property exists): a new
+  launcher with old emulators starts U1s as before, just without DFU.
+- dfu-util 0.11 on the printer: "Download done. File downloaded successfully ... Transitioning to
+  dfuMANIFEST state"; the chip re-enumerates with the new version, `systemUpgrade.sh check` "All passed".
+
+**The A/B slots** (snapmaker.rs, machine.rs `follow_slot`, runner.rs). The record at misc+2048 as
+the U1's updateEngine leaves it (SEEN): no magic (zeros; Android's "\0AB0" accepted too), slot a
+14/0/0 and b 15/7/0 (priority, tries, successful) at 8 and 12, CRC-32 BE at 28 over 0..27
+(`ab_choice`: bootable = priority and (tries or successful), higher priority, a on a tie; no or a
+bad record: None = start as always). At each start of the run (`runner::run` -> `follow_slot`):
+record names another slot than <printer>/boot-slot (absent = a) -> `switch_slot`: kernel + dtb out
+of boot_X's FIT (boot_files, shared with unpack), cfg out of system_X's squashfs, version files ->
+firmware_version / firmware_says / boot_slot in machine.json, the old overlay cleared, our adb put
+back (taken from the old overlay; the updater had removed /oem/.debug) and Wi-Fi stored again,
+boot-slot written. `board_args` gives slot b `root=PARTLABEL=system_b android_slotsufix=_b`.
+While running, `snapmaker::RestartWatch` reads console.log for "reboot: Restarting system" and,
+when the record then names the other slot, the run ends that start and starts the printer again
+(run_once loop, at most 4 times in a row) - the board's in-process restart would boot the old
+kernel. Not done: U-Boot's tries countdown (a slot b that never boots is not given up).
+
+**SEEN** (printer "U1 dfu test" = create from=u1-stock fast_heat=on, nothing heated; private CLI,
+GUI and emulators by SCRIBBLER_QEMU, one --view window on the owner's desktop; CPUs 16-19; host
+load 8-10):
+1. Screen: Settings > About > Firmware Version (2.1.2.159) > Local Update > the paxx12-24 .bin
+   (file-stick) > Confirm: unpack, main chip flashed (47800 bytes), heads 0-3 (46372 each), SOC
+   written, restart. That run's CLI predated the restart watch; at the next start: "the printer
+   starts from slot b now (2.0.0-paxx12-24)", adb put back, Klipper ready 68 s, /etc/FULLVERSION
+   2.0.0-paxx12-24, BUILD_PROFILE extended, cmdline root=PARTLABEL=system_b _b, five chips
+   2026091417... "All passed", home screen (shots/d10).
+2. The reverse, stock 2.1.2.159 file from the same screen on the extended firmware (About showed
+   2.0.0-paxx12-24): chips flashed back, live restart by the watch ("restarts into the other
+   slot", "starts from slot a now"), Klipper ready 61 s, 2.1.2.159, slot a, "All passed".
+3. Forward again, now live: restart into slot b by the watch, Klipper ready 79 s on 2.0.0-paxx12-24,
+   "All passed", the extended screen with its IP (shots/f10, f11).
+Earlier, before the fix, the failure reproduced exactly (shots/s20; log lines above).
+
+**Regression (private emulators, all four built from main's patch in a copy of the tree):** SV08
+from sv08-stock to Klipper ready 89 s; a U1 from u1-extended (install-update path, no boot-slot,
+no chip-flash) to ready 64 s, slot a, "All passed"; chip-check basics PASS on the SV08's STM32F103
+(0.9998), the Eddy's RP2040 (1.0000) and the K1C's GD32F303; PRINTER_BOARDS_TEST 66/66, RS-485,
+unit_bus, bxcan passed; cargo test (core 211) passed; `cargo check --target
+x86_64-pc-windows-gnu` clean; describe-all byte-identical to the installed CLI; GUI built.
+Printers made for this were deleted except "U1 dfu test" (stopped, on slot b) - delete at will.
+
+**Install note:** the launcher and the arm + aarch64 emulators together for DFU; either alone is
+harmless (old emulators: no DFU, same failure as before; old launcher: chips not started from
+chip-flash and no slot switch, so a printer that updated itself from the screen would start its
+old kernel - install both).
+
+**Left / mind**
+- Seen once in this job, then not again: "the emulator of chip e0 ended (exit status: 0) while the
+  printer ran" 8 s after a start, with two --view windows of my own build open on the printer (one
+  left from the previous start); and at 94 s on the first printer (owner's launcher start). Exit 0
+  with nothing in e0.err (no "terminating on signal") = a QMP quit or the lifeline; quit_emulators
+  (stop / start_with when `running()` fails to connect to pad-qmp within 1 s under load) is the
+  only quit sender found. Same as HANDOFF's "Seen once, not explained" on "U1 extended". Not solved.
+- At the run's second start (slot switch) "the adb line is not served (port ...: Address already in
+  use)": the first start's adblink server goes on serving the same port; adb worked. Cosmetic.
+- GD32H757 boards (hwver=2): the loader's IDs are there (28e9:0189) but its USB path was not run.
+- Paxx12's own firmware-config upload page ends in the same systemUpgrade.sh: should work now, not tried.

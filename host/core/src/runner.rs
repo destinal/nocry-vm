@@ -406,6 +406,33 @@ pub fn run(m: &Machine) -> Result<()> {
     std::fs::create_dir_all(&run)?;
     let mine = std::process::id().to_string();
     std::fs::write(owner_file(&m.dir), &mine)?;
+    // the saved live tweaks (SimpleAF's heat soak off), applied each time Klipper becomes ready
+    crate::tweaks::keep_applied(m.id.clone());
+    let mut again = 0;
+    let result = loop {
+        // a printer that updated itself starts from the slot its storage names (the U1: machine::follow_slot)
+        let r = match Machine::open(&m.id) {
+            Ok(mut now) => {
+                if let Err(e) = crate::machine::follow_slot(&mut now, &|l| println!("{l}")) {
+                    eprintln!("the printer's storage names another slot to start from, which could not be taken ({e:#}): it starts as it was");
+                }
+                run_once(&now, &run)
+            }
+            Err(e) => Err(e),
+        };
+        match r {
+            // (a printer that keeps restarting into its other slot is stopped after a few times)
+            Ok(true) if again < 4 => again += 1,
+            Ok(_) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
+    tidy(&m.dir, &run, &mine);
+    result
+}
+
+/// One start of the printer's emulators, until they end (`start`); Ok(true): to be started again.
+fn run_once(m: &Machine, run: &Path) -> Result<bool> {
     // The description is made here once more: the launcher that prepared this start may be a
     // window opened before this program was built, with older rules and an older list of models.
     if let Err(e) = m.prepare() {
@@ -424,18 +451,15 @@ pub fn run(m: &Machine) -> Result<()> {
     std::fs::write(run.join("printer.json"), serde_json::to_vec_pretty(&desc)?)?;
     let chips = chips(&desc)?;
     let fw = m.dir.join("fw");
-    let mut ends = Endpoints::new(&run);
+    let mut ends = Endpoints::new(run);
     let mut children: Vec<Child> = Vec::new();
-    // the saved live tweaks (SimpleAF's heat soak off), applied each time Klipper becomes ready
-    crate::tweaks::keep_applied(m.id.clone());
-    let result = start(m, &desc, &chips, &fw, &run, &mut ends, &mut children);
+    let result = start(m, &desc, &chips, &fw, run, &mut ends, &mut children);
     for c in children.iter_mut() {
         let _ = c.kill();
         let _ = c.wait();
     }
     // what the printer wrote onto USB sticks that are folders of this computer goes back into them
     crate::usb::stopped(m, &|l| eprintln!("{l}"));
-    tidy(&m.dir, &run, &mine);
     result
 }
 
@@ -508,7 +532,17 @@ pub struct ChipFlash {
 /// The chip's `ChipFlash` on a board whose loaders take programs; none for a chip that runs
 /// another's firmware (its version is made up so that no update matches it: `cfg::stand_in_name`).
 pub fn chip_flash(board: &Board, dir: &Path, c: &Chip) -> Option<ChipFlash> {
-    if !board.chips_writable() || c.stand_in_as.is_some() {
+    if c.stand_in_as.is_some() {
+        return None;
+    }
+    if board.chips_dfu() && !board.chips_writable() {
+        // a chip re-flashed through its ROM's USB loader (the U1's: usb_chip_link.c's DFU, played on the board's side)
+        let flash = dir.join(CHIP_FLASH);
+        std::fs::create_dir_all(&flash).ok()?;
+        let file = flash.join(format!("{}.bin", c.name));
+        return (!file.to_string_lossy().contains(',')).then(|| ChipFlash { hw: String::new(), file });
+    }
+    if !board.chips_writable() {
         return None;
     }
     let hw = c.firmware.split_once('-')?.0;
@@ -538,7 +572,7 @@ pub fn chip_args_with(board: &Board, settings: &Value, c: &Chip, kernel: &Path, 
     }
     // on a board whose printer speaks to Creality's boot loader first, the chip starts in it
     // ... and where it is asked for, its serial line carries bytes at the baud rate
-    let writable = flash.map(|f| format!(",boot-hw={},boot-flash={}", f.hw, f.file.display())).unwrap_or_default();
+    let writable = flash.map(|f| format!("{},boot-flash={}", if f.hw.is_empty() { String::new() } else { format!(",boot-hw={}", f.hw) }, f.file.display())).unwrap_or_default();
     // a simulated chip (`simchips`): the firmware file is read for its dictionary and not run - no -kernel
     // (QEMU's option parser takes "," as a separator: one in the path is doubled)
     let sim = crate::simchips::simulated(settings, &c.name).then(|| format!(",sim={}", kernel.display().to_string().replace(',', ",,"))).unwrap_or_default();
@@ -785,7 +819,8 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     }
     if let Some((kernel, dtb, append)) = board.kernel() {
         // the board's boot chain is not run: the emulator starts the kernel itself (the Snapmaker U1)
-        for (flag, value) in [("-kernel", s.dir.join(kernel).display().to_string()), ("-dtb", s.dir.join(dtb).display().to_string()), ("-append", append.to_string())] {
+        // (the slot the kernel came from, where the printer updated itself: snapmaker::slot_append)
+        for (flag, value) in [("-kernel", s.dir.join(kernel).display().to_string()), ("-dtb", s.dir.join(dtb).display().to_string()), ("-append", crate::snapmaker::slot_append(s.dir, append))] {
             add(flag);
             add(&value);
         }
@@ -946,7 +981,10 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     (machine, a)
 }
 
-fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends: &mut Endpoints, children: &mut Vec<Child>) -> Result<()> {
+/// Starts the printer's emulators and watches them until the printer is stopped. Ok(true): the
+/// board restarted into the other slot of its storage (an update it made itself) - to be
+/// started again from there by the caller.
+fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends: &mut Endpoints, children: &mut Vec<Child>) -> Result<bool> {
     let setting = |key: &str, default: &str| setting(&m.meta["settings"], key, default);
     let board = m.board()?;
     // Time slows by itself, as far as it takes (up to lag_slow): the emulators see a chip falling
@@ -1213,16 +1251,22 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
             follow_network(ends.get(NET_QMP), run.to_path_buf(), (first.to_string(), second.to_string()), net_forwards(&b, &start));
         }
     }
+    // a board that updates itself into its other slot (the U1, snapmaker::switch_slot): its restart is watched for
+    let mut restarts = crate::snapmaker::RestartWatch::new(m, run);
     loop {
         if let Some(st) = children[at].try_wait()? {
             let err = std::fs::read_to_string(run.join("pad.err")).unwrap_or_default();
             if !st.success() && !STOP.load(Ordering::SeqCst) {
                 return Err(anyhow!("the board's emulator ended ({st}): {}", err.lines().last().unwrap_or("")));
             }
-            return Ok(());
+            return Ok(false);
         }
         if STOP.load(Ordering::SeqCst) {
-            return Ok(());
+            return Ok(false);
+        }
+        if restarts.as_mut().is_some_and(|w| w.into_other_slot()) {
+            println!("the printer restarts into the other slot of its storage (it has updated itself): started again from there");
+            return Ok(true);
         }
         // a printer with a dead controller is not a running printer: it is stopped, with the reason
         for (c, child) in chips.iter().zip(children.iter_mut()) {
@@ -1538,6 +1582,13 @@ mod tests {
         assert!(main.contains("-serial unix:mcu.sock,server=on,wait=off -serial unix:motion.sock,server=on,wait=off -serial unix:mcu-usb.sock,server=on,wait=off -monitor"), "{main}");
         let head = line(&chip_args(&u1, &settings, &five[1], Path::new("/m/fw/at32f415.bin"), &mut ends));
         assert!(head.contains("chip=1,world=world -kernel /m/fw/at32f415.bin -serial unix:e0.sock,server=on,wait=off -monitor"), "{head}");
+        // its chips' ROM loader (DFU, played by the board): what it takes is kept in chip-flash and run from then on
+        let d = std::env::temp_dir().join(format!("scribbler-u1-dfu-{}", std::process::id()));
+        let flash = chip_flash(&u1, &d, &five[1]).expect("a U1's head keeps a program its loader takes");
+        assert_eq!(flash.file, d.join(CHIP_FLASH).join("e0.bin"));
+        let head = line(&chip_args_with(&u1, &settings, &five[1], &flash.file, &mut ends, Some(&flash)));
+        assert!(head.contains(&format!("chip=1,world=world,boot-flash={} -kernel {} ", flash.file.display(), flash.file.display())), "{head}");
+        let _ = std::fs::remove_dir_all(&d);
         assert!(l.ends_with("-nic user,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125"), "{l}");
         let none = json!({"network": "none"});
         let (_, args) = board_args(&u1, &BoardStart { name: "U1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &none,

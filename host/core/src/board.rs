@@ -63,6 +63,9 @@
 //!   reckons its clocks by that; without it a busy line bends them). "writable" - the boot
 //!   loader takes a new program (Creality's mcu_util -u; SimpleAF's S13mcu_update flashes its
 //!   Kalico builds so), kept in the printer's directory (`runner::CHIP_FLASH`) and run from then on.
+//!   "dfu" - the chips on USB have their ROM's DFU loader, which the board's emulator plays when
+//!   the board holds a chip's BOOT0 high at power-up (the U1's updater; usb_chip_link.c): what
+//!   it takes is kept and run from then on, as "writable"'s.
 //! - "options": machine options naming a file in the printer's directory.
 //! - "usb": {"stick": {"bus"}} - the host controller's bus a user's USB stick is plugged into
 //!   (`usb`: the printer's socket for one); "option": the machine option that makes the
@@ -334,6 +337,10 @@ impl Board {
 
     pub fn chips_writable(&self) -> bool {
         self.chips_bootloader() && self.v["chips"]["writable"] == true
+    }
+
+    pub fn chips_dfu(&self) -> bool {
+        self.v["chips"]["dfu"] == true
     }
 
     pub fn chips_line_rate(&self) -> bool {

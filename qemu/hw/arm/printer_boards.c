@@ -8189,6 +8189,9 @@ chip_made:
 
         gd32_boot_loader(mcu, base);
         gd32_boot_loader_writable(mcu, s->boot_hw, s->boot_flash);
+    } else if (s->boot_flash && *s->boot_flash) {
+        /* a chip whose ROM's USB loader is played on the board's side (the U1's: usb_chip_link.c's DFU): its program is kept there */
+        mcu->boot_flash_path = g_strdup(s->boot_flash);
     }
     armv7m_load_kernel(mcu->armv7m.cpu, NULL, 0, 0);
 #ifndef _WIN32

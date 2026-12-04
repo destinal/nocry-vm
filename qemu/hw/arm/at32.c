@@ -690,7 +690,10 @@ static void otg_cable_receive(void *opaque, const uint8_t *buf, int size)
     unsigned body;
 
     while (ucl_parse(&u->parser, &buf, &size, &body)) {
-        otg_cable_message(u, u->parser.buf[0], u->parser.buf[1], u->parser.buf + UCL_HEADER, body);
+        /* (a new program from the ROM's DFU loader: stm32_usbfs.c) */
+        if (!chip_program_message(u->chip, u->parser.buf[0], u->parser.buf + UCL_HEADER, body)) {
+            otg_cable_message(u, u->parser.buf[0], u->parser.buf[1], u->parser.buf + UCL_HEADER, body);
+        }
     }
 }
 

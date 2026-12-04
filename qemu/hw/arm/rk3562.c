@@ -81,6 +81,7 @@
 #include "ui/pixel_ops.h"
 #include <libfdt.h>
 #include "../misc/scribbler_bcm43430.h"
+#include "usb_chip_link.h"
 
 #define RK_NCPU         4
 #define RK_NSPI         256
@@ -948,10 +949,58 @@ typedef struct RkState {
     uint8_t panel_last;         /* ...this one */
     bool panel_awake, panel_on; /* the panel's own state: out of sleep, picture on */
     uint8_t panel_madctl;       /* its scan direction (command 0x36), kept to be seen */
+    uint8_t lava;               /* the chips' power and BOOT0 lines as the board drives them: see rk_lava_io() */
 } RkState;
 
 #define TYPE_RK_MACHINE MACHINE_TYPE_NAME("snapmaker-u1")
 OBJECT_DECLARE_SIMPLE_TYPE(RkState, RK_MACHINE)
+
+/*
+ * The chips' power and BOOT0 lines (the device tree's "lava-io" node, Snapmaker's lava_io tool):
+ * GPIO0 C0 the main chip's power (high: on), GPIO0 C5 all four heads' power, GPIO0 C4 the main
+ * chip's BOOT0, GPIO3 A2, A5, A6, B1 the heads' (HEAD_MCU0..3_BOOT; the tree says these are
+ * active low, so lava_io's "BOOT=0" drives the pin high - BOOT0 high, the ROM's loader).  What
+ * is played: a chip powered up while its BOOT0 is high answers on USB as its ROM's DFU loader
+ * (usb_chip_dfu(), usb_chip_link.c), and powered up with it low as its program again.  Nothing
+ * else of the power is played - the chips' emulators run on while "off" - so a printer that
+ * never holds BOOT0 high (every start of the firmware) sees no change.
+ */
+enum { LAVA_MCU_POWER, LAVA_HEAD_POWER, LAVA_MCU_BOOT, LAVA_HEAD_BOOT0 /* .. +3 */, LAVA_N = LAVA_HEAD_BOOT0 + 4 };
+
+static const struct {
+    int bank, pin;
+} rk_lava_pins[LAVA_N] = {
+    { 0, 16 }, { 0, 21 }, { 0, 20 }, { 3, 2 }, { 3, 5 }, { 3, 6 }, { 3, 9 },
+};
+
+/* the heads' chips by HEAD_MCUn_BOOT (systemUpgrade.sh: head0 is HEAD_MCU2_BOOT, ...) */
+static const char *const rk_lava_head[4] = { "usb-e3", "usb-e2", "usb-e0", "usb-e1" };
+
+static void rk_lava_io(void *opaque, int n, int level)
+{
+    RkState *s = opaque;
+    uint8_t before = s->lava;
+    int i;
+
+    s->lava = deposit32(s->lava, n, 1, level != 0);
+    if (s->lava == before) {
+        return;
+    }
+    if (n == LAVA_MCU_POWER && level) {
+        bool dfu = extract32(s->lava, LAVA_MCU_BOOT, 1);
+
+        if (s->hwver >= 2) {
+            usb_chip_dfu("usb-mcu", dfu, 0x28e9, 0x0189, "@Internal Flash  /0x08000000/256*004Kg");
+        } else {
+            usb_chip_dfu("usb-mcu", dfu, 0x2e3c, 0xdf11, "@Internal Flash  /0x08000000/512*002Kg");
+        }
+    } else if (n == LAVA_HEAD_POWER && level) {
+        for (i = 0; i < 4; i++) {
+            usb_chip_dfu(rk_lava_head[i], extract32(s->lava, LAVA_HEAD_BOOT0 + i, 1), 0x2e3c, 0xdf11,
+                         "@Internal Flash  /0x08000000/256*001Kg");
+        }
+    }
+}
 
 static struct arm_boot_info rk_binfo;
 
@@ -1869,6 +1918,15 @@ static void rk_init(MachineState *machine)
     touch = DEVICE(i2c_slave_create_simple(I2C_BUS(qdev_get_child_bus(s->i2c[2], "i2c")), TYPE_RK_TOUCH, 0x2e));
     qdev_connect_gpio_out(touch, 0, qdev_get_gpio_in(s->gpio[0], 19));
     qdev_connect_gpio_out(s->gpio[0], 15, qdev_get_gpio_in_named(touch, "reset", 0));
+
+    /* the chips' power and BOOT0 lines (rk_lava_io) */
+    {
+        qemu_irq *lava = qemu_allocate_irqs(rk_lava_io, s, LAVA_N);
+
+        for (i = 0; i < LAVA_N; i++) {
+            qdev_connect_gpio_out(s->gpio[rk_lava_pins[i].bank], rk_lava_pins[i].pin, lava[i]);
+        }
+    }
 
     /* the eMMC: "-drive if=sd,file=IMAGE,format=raw" */
     mmc = qdev_new(TYPE_SYSBUS_SDHCI);

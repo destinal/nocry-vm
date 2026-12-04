@@ -309,6 +309,11 @@ Sticks are remembered with the printer until they are unplugged, and are in `sta
   one file, and that is said (the window asks first). The file is only read; what the printer
   writes to that stick is dropped when it comes out. `raw` plugs such a file in as it is all
   the same. To install a firmware update from the printer's screen, this is the stick to use.
+  On a Snapmaker U1 (Settings > About > Firmware Version > Local Update) the update then goes
+  as on the real printer: Snapmaker's updater re-flashes the five chips through their ROM's USB
+  loader (played by the emulator; what they take is kept in the printer's `chip-flash` folder),
+  writes the other slot of the storage and restarts, and the printer starts from that slot -
+  Snapmaker's own files and the community's Extended Firmware alike, newer or older.
 - **A folder** becomes a FAT32 stick made by this program (one partition, long file names;
   no other tool is needed), as large as the folder plus 1 GiB, or `size=`. FAT32 cannot hold
   a file of 4 GiB or more: such a file is left out, and that is said, as is a name FAT cannot
@@ -783,10 +788,12 @@ does from a USB stick:
 
 `install-update` writes both slots' boot and system partitions anew and keeps the printer's own
 data (settings, calibrations, Wi-Fi, files); the root file system's kept overlay is cleared as
-the printer's updater clears it, and adb is put back on a printer made with it. It stands in for
-the firmware's own updater - the screen's, or an update page such as the Extended Firmware's -
-which cannot work in the emulator: that writes the other boot slot and restarts into it, and the
-emulator starts every printer from the first slot.
+the printer's updater clears it, and adb is put back on a printer made with it. The firmware's
+own updater works as well - the screen's Local Update from a USB stick (`scribbler usb ID plug
+FILE`): it re-flashes the chips through their ROM's USB loader, writes the other boot slot and
+restarts, and the emulator then starts the printer from that slot (the boot control record in
+`misc` names it; the kernel and the Klipper configuration are taken from there, and adb and the
+Wi-Fi network are put back as `install-update` puts them). `install-update` is the quicker way.
 
 When FILE was not built by Snapmaker, `create` and `install-update` say so in one line and go on:
 

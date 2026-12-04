@@ -380,9 +380,10 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      another version and for firmware built from them by others, which expects a printer
                                      that has run Snapmaker's: make the printer (or take one from=u1-stock), then install.
                                      `create NAME snapmaker-u1 FILE` makes a new, empty printer from such a file instead.
-                                     It stands in for the firmware's own updater (the screen's, Fluidd's, or another
-                                     firmware's update page), which cannot work here: that writes the other boot slot and
-                                     restarts into it, and the emulator starts every printer from the first slot.
+                                     The firmware's own updater works too (the screen's Local Update from a USB stick:
+                                     `usb ID plug FILE`): it re-flashes the chips through their ROM's USB loader, writes
+                                     the other boot slot and restarts, and the printer then starts from that slot.
+                                     install-update is the quicker way, with the printer off.
                                      A FILE that was not built by Snapmaker is said so in one line (\"note: this update
                                      file says it is ... It was not built by Snapmaker; scribbler goes on with it as it
                                      is.\") and installed all the same - by create too, which adds that a printer made
