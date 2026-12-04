@@ -265,6 +265,25 @@ pub fn stand_in_name(donor_file: &str, donor_prefix: &str, prefix: &str) -> Stri
     }
 }
 
+/// The words that mark a guess as `no_firmware`'s: a chip left out, which the user is told of at each start.
+pub const LEFT_OUT: &str = "- it is left out as if unplugged";
+
+/// What the user is told of a chip of the configuration that the firmware folder `fw` has
+/// nothing for: it is left out, Klipper will not reach it, and how to put that right.
+fn no_firmware(cfg: &Config, name: &str, fw: &Path) -> String {
+    let section = if name == "mcu" { "mcu".to_string() } else { format!("mcu {name}") };
+    let s = cfg.get(&section);
+    let prefix = chip_names(name).1;
+    let (line, fix) = match s.and_then(|s| s.get("canbus_uuid")) {
+        Some(uuid) => (format!("canbus_uuid {}", uuid.trim()),
+                       format!("Attach a CAN toolhead board named \"{name}\" (scribbler attach), or remove the [{section}] section")),
+        None => (format!("serial {}", s.and_then(|s| s.get("serial")).map(|v| v.trim()).unwrap_or("not given")),
+                 format!("Put its firmware there as {prefix}*.bin (a GD32F303, GD32E230, GD32H737 or STM32F103 Klipper build), or remove the [{section}] section")),
+    };
+    format!("chip \"{name}\" ([{section}], {line}): no firmware in {} matches \"{prefix}*.bin\" {LEFT_OUT}, \
+             and Klipper will report \"mcu '{name}': Unable to connect\". {fix}", fw.display())
+}
+
 /// The family the SoC's own RISC-V core is described with (its dictionary's MCU).
 pub const OWN_CORE_FAMILY: &str = "sun8iw20p1";
 
@@ -309,6 +328,10 @@ pub struct Hints {
     /// "e*": {...}} - the Snapmaker U1's Artery chips, whose builds call themselves STM32s): the
     /// chip's name in the configuration, or a pattern of it -> (firmware file, family).
     pub chips: IndexMap<String, (String, String)>,
+    /// Chips of the configuration that something else than the firmware folder runs (the
+    /// printer's attachments: an eddy probe's own chip, a CAN toolhead board), as it names
+    /// them: left out of the description without a word about their firmware.
+    pub elsewhere: Vec<String>,
 }
 
 impl Hints {
@@ -319,7 +342,7 @@ impl Hints {
         let chips = model["chips"].as_object().into_iter().flatten()
             .filter_map(|(k, v)| Some((k.clone(), (v["firmware"].as_str()?.to_string(), v["family"].as_str()?.to_string())))).collect();
         Hints { stand_in, fans, x_stop_direct: model["x_stop"] == "direct", chip_firmware: model["chip_firmware"].as_str().map(str::to_string),
-                cut_switch: model["cut_switch"] == true, chips }
+                cut_switch: model["cut_switch"] == true, chips, elsewhere: Vec::new() }
     }
 }
 
@@ -429,7 +452,9 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         bail!("no firmware for any of the printer's chips in {}", fw.map(|f| f.display().to_string()).unwrap_or_default());
     }
     for name in absent.iter().filter(|n| core.as_ref().map(|c| c["name"] != chip_names(n).0).unwrap_or(true)) {
-        guesses.push(format!("chip \"{name}\" has no firmware in the package: left out, what is on its pins with it"));
+        if !hints.elsewhere.contains(name) {
+            guesses.push(no_firmware(&cfg, name, fw.unwrap_or(Path::new("."))));
+        }
     }
     d.insert("absent".into(), json!(absent));
     if let Some(core) = core {
@@ -1720,6 +1745,35 @@ cut_pos_max:-10
         let (d, _) = describe(&dir.join("printer.cfg"), None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(d.get("unwired_sensors").is_none());
+    }
+
+    #[test]
+    fn a_chip_without_firmware_is_left_out_and_said() {
+        // a fork's printer.cfg with a chip of its own ([mcu eboard]) that the firmware folder has nothing for;
+        // [mcu rpi] (the host's own Klipper process) is never one
+        let dir = std::env::temp_dir().join(format!("scribbler-nofwcfg-{}", std::process::id()));
+        let fw = dir.join("fw");
+        std::fs::create_dir_all(&fw).unwrap();
+        std::fs::write(fw.join("main.bin"), b"").unwrap();
+        std::fs::write(dir.join("printer.cfg"), "[mcu]\nserial: /dev/ttyS1\n[mcu eboard]\nserial: /dev/ttyS4\n[mcu rpi]\nserial: /tmp/klipper_host_mcu\n\
+            [mcu head]\ncanbus_uuid: 0123456789ab\n[printer]\nkinematics: cartesian\n").unwrap();
+        let mut hints = Hints::default();
+        hints.chips.insert("mcu".into(), ("main.bin".into(), "gd32f303".into()));
+        let (d, guesses) = describe_with(&dir.join("printer.cfg"), Some(&fw), &hints).unwrap();
+        assert_eq!(d["absent"], json!(["eboard", "head"]));
+        let said: Vec<&String> = guesses.iter().filter(|g| g.contains(LEFT_OUT)).collect();
+        assert_eq!(said, [&format!("chip \"eboard\" ([mcu eboard], serial /dev/ttyS4): no firmware in {} matches \"eboard*.bin\" - it is left out \
+            as if unplugged, and Klipper will report \"mcu 'eboard': Unable to connect\". Put its firmware there as eboard*.bin (a GD32F303, \
+            GD32E230, GD32H737 or STM32F103 Klipper build), or remove the [mcu eboard] section", fw.display()),
+            &format!("chip \"head\" ([mcu head], canbus_uuid 0123456789ab): no firmware in {} matches \"head*.bin\" - it is left out as if \
+            unplugged, and Klipper will report \"mcu 'head': Unable to connect\". Attach a CAN toolhead board named \"head\" (scribbler attach), \
+            or remove the [mcu head] section", fw.display())]);
+        // chips the printer's attachments run: left out without a word
+        hints.elsewhere = vec!["eboard".into(), "head".into()];
+        let (d, guesses) = describe_with(&dir.join("printer.cfg"), Some(&fw), &hints).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(d["absent"], json!(["eboard", "head"]));
+        assert!(!guesses.iter().any(|g| g.contains(LEFT_OUT) || g.contains("eboard")));
     }
 
     #[test]

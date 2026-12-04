@@ -1324,7 +1324,10 @@ not the Nebula Pad's).
 Any printer: `run-machine.sh` starts a printer from its own Klipper configuration.
 `tools/printer-desc.py` reads from it the chips, pins, motors, drivers, probes and fans,
 `-M printer-boards,desc=<file>` simulates that, one emulator for each chip on the SoC's
-UART the configuration names. KE and K1 run this way and nothing about them is written out
+UART the configuration names. Each `[mcu NAME]` runs the firmware folder's file named for it
+(`mcu0_`, `noz0_`, `bed0_` for Creality's three, otherwise `NAME*.bin`); one with no such file
+is left out as if unplugged, and `describe`, `create` and each start say so (Klipper then
+reports "mcu 'NAME': Unable to connect"). KE and K1 run this way and nothing about them is written out
 in the simulator. The CR-10 SE (two chips; image from `nocry fetch F003`) passes its whole
 first-start self-check: heating, homing X and Y without end switches and Z with its CR-Touch
 on the other chip, the Z offset from the pressure sensor behind its nozzle, a 7 x 7 bed

@@ -144,6 +144,14 @@ pub fn check_heat_setting(k: &str, v: &Value) -> Result<Value> {
     }
 }
 
+/// The Klipper chips the printer's attachments run, as printer.cfg names them ([mcu eddy] of an
+/// eddy probe of its own chip, [mcu NAME] of a CAN toolhead board): not the firmware folder's.
+fn attached_chips(attachments: &Value) -> Vec<String> {
+    let probes = attachments["probes"].as_array().into_iter().flatten().filter_map(|p| p["chip"].as_str());
+    let units = attachments["units"].as_array().into_iter().flatten().filter_map(|u| u["name"].as_str());
+    probes.chain(units).map(str::to_string).collect()
+}
+
 /// The description's "heat" from the settings (check_heat_setting), for the simulator's heaters
 /// (printer_boards.c, heat_advance); none while both are as real.
 pub fn heat_description(settings: &Value) -> Option<Value> {
@@ -620,7 +628,9 @@ impl Machine {
         // chips whose firmware is a file of the maker's beside the image (the SV08's): into the printer's directory
         crate::sovol::chip_firmware(&self.model(), &self.dir.join("fw"))?;
         let hardware = self.hardware_config(&want)?.unwrap_or_else(|| now.join("printer.cfg"));
-        let (d, guesses) = cfg::describe_with(&hardware, Some(&self.dir.join("fw")), &cfg::Hints::of_model(&self.model()))?;
+        let mut hints = cfg::Hints::of_model(&self.model());
+        hints.elsewhere = attached_chips(&self.meta["attachments"]);
+        let (d, guesses) = cfg::describe_with(&hardware, Some(&self.dir.join("fw")), &hints)?;
         let mut d = d;
         // boards that hang behind one of the chips (the board's "behind"): into that chip's entry
         for (chip, boards) in self.board().map(|b| b.behind()).unwrap_or_default() {
@@ -639,6 +649,15 @@ impl Machine {
         guesses.extend(crate::hardware_mods::describe(&mut d, &self.model(), &self.meta["settings"]));
         if let Some(b) = self.box_member_in(&d) {
             d["box"] = b;
+        }
+        // chips of the configuration left out for want of firmware: Klipper will not reach them (cfg.rs no_firmware)
+        let left_out: Vec<&String> = guesses.iter().filter(|g| g.contains(cfg::LEFT_OUT)).collect();
+        if !left_out.is_empty() {
+            let said = left_out.iter().map(|g| g.as_str()).collect::<Vec<_>>().join("\n");
+            note = Some(match note {
+                Some(n) => format!("{n}\n{said}"),
+                None => said,
+            });
         }
         d["guesses"] = json!(guesses);
         if let Some(h) = heat_description(&self.meta["settings"]) {
@@ -746,7 +765,12 @@ impl Machine {
         let _ = std::fs::remove_dir_all(&run);
         std::fs::create_dir_all(&run)?;
         let log_path = self.dir.join("launch.log");
-        let log = std::fs::File::create(&log_path)?;
+        let mut log = std::fs::File::create(&log_path)?;
+        if let Some(n) = &note {
+            // (what the user should know heads the start's log; `scribbler run` writes on after it)
+            use std::io::Write;
+            writeln!(log, "{n}")?;
+        }
         let mut cmd = Command::new(paths::cli());
         cmd.arg("run").arg(&self.id).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).current_dir(&self.dir);
         if tied {
@@ -1937,7 +1961,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
         let mach = Machine { id: id.clone(), dir: dir.clone(), meta };
         mach.save()?;
-        mach.prepare()?;
+        if let Some(note) = mach.prepare()? {
+            say(&note);
+        }
         say("ready");
         Ok(())
     })();
