@@ -1439,6 +1439,14 @@ public:
         source = new QComboBox;
         source->addItem(tr("New, from the firmware (as it leaves the factory)"), QString());
         form->addRow(tr("Storage"), source);
+        // a printer made from its owner's eMMC (the Creator 5): the chips' firmware from a folder, or the image's own
+        chips = new QComboBox;
+        chips->setToolTip(tr("The controller chips' firmware: a folder with mainBoardGD.hex, eBoard.hex, heaterBoard.hex and levelBoard.hex "
+                             "(OpenCreator's Kalico builds or FlashForge's own), or FlashForge's that the image has"));
+        chips->addItem(tr("FlashForge's, from the image"), QString());
+        chips->addItem(tr("Choose a folder..."), QStringLiteral("?"));
+        form->addRow(tr("Chip firmware"), chips);
+        chipsLabel = form->labelForField(chips);
         // a printer with several firmware lines: which; and the boot loader of a new image,
         // on boards that have a choice (the Ingenic ones)
         lines = new QComboBox;
@@ -1489,13 +1497,39 @@ public:
             list.replace(row, groups.at(row).at(i));
             pick(row);
         });
-        connect(source, &QComboBox::activated, this, [this] { pick(models->currentRow()); });
+        connect(source, &QComboBox::activated, this, [this] {
+            // the eMMC from a folder of dumps or an image file, chosen now (the Creator 5)
+            const QString d = source->currentData().toString();
+            if (d == "?dumps" || d == "?image") {
+                const QString last = QSettings().value("new-printer/emmc-dir").toString();
+                const QString f = d == "?dumps" ? QFileDialog::getExistingDirectory(this, tr("The folder of the printer's eMMC dumps (mmcblk0-first8M.img, mmcblk0p1.img ...)"), last)
+                                                : QFileDialog::getOpenFileName(this, tr("An eMMC image of the printer"), last, tr("Disk images (*.img *.bin);;All files (*)"));
+                if (!f.isEmpty()) {
+                    QSettings().setValue("new-printer/emmc-dir", QFileInfo(f).absolutePath());
+                    source->insertItem(0, (d == "?dumps" ? tr("The dumps in %1") : tr("A copy of %1")).arg(QFileInfo(f).fileName()), f);
+                }
+                source->setCurrentIndex(0);
+            }
+            pick(models->currentRow());
+        });
+        connect(chips, &QComboBox::activated, this, [this] {
+            if (chips->currentData().toString() == "?") {
+                const QString f = QFileDialog::getExistingDirectory(this, tr("The folder of the chips' firmware (mainBoardGD.hex, eBoard.hex, heaterBoard.hex, levelBoard.hex)"),
+                                                                    QSettings().value("new-printer/chips-dir").toString());
+                if (!f.isEmpty()) {
+                    QSettings().setValue("new-printer/chips-dir", f);
+                    chips->insertItem(1, tr("From %1").arg(QDir::toNativeSeparators(f)), f);
+                }
+                chips->setCurrentIndex(f.isEmpty() ? 0 : 1);
+            }
+        });
 
         const QJsonObject r = take(nvm_models_json());
         all = r["models"].toArray();
         firmwareDir = r["firmware_dir"].toString();
         for (const auto &v : r["images"].toArray())
-            source->addItem(tr("A copy of %1").arg(QFileInfo(v.toString()).fileName()), v.toString());
+            images << v.toString();
+        fillSources(false);
         connect(untested, &QCheckBox::toggled, this, [this](bool on) {
             QSettings().setValue("new-printer/untested", on);
             fill();
@@ -1504,7 +1538,7 @@ public:
     }
 
     QString made;       // the new printer's id
-    // For the selftest: "model ID", "name TEXT", "make", and the dials' words (PresetDials::play)
+    // For the selftest: "model ID", "name TEXT", "source PATH" and "chips DIR" (an eMMC's printer), "make", and the dials' words (PresetDials::play)
     void play(const QString &what, const QString &arg)
     {
         if (what == "model") {
@@ -1515,6 +1549,14 @@ public:
                         models->setCurrentRow(i);
                         pick(i);
                     }
+        } else if (what == "source") {
+            // an eMMC image file or a folder of dumps, as if chosen in the file dialog
+            source->insertItem(0, QFileInfo(arg).fileName(), arg);
+            source->setCurrentIndex(0);
+            pick(models->currentRow());
+        } else if (what == "chips") {
+            chips->insertItem(1, arg, arg);
+            chips->setCurrentIndex(1);
         } else if (what == "boot") {
             if (loader->findData(arg) >= 0)
                 loader->setCurrentIndex(loader->findData(arg));
@@ -1596,12 +1638,20 @@ private:
             return;
         }
         const QJsonObject m = list.at(row).toObject();
+        // a printer made from its owner's eMMC (the Creator 5): no "new, from the firmware"; its chips' firmware chosen
+        const bool fromEmmc = !m["source_needed"].toArray().isEmpty();
+        fillSources(fromEmmc);
+        chips->setVisible(m["chips_folder"].toBool());
+        if (chipsLabel)
+            chipsLabel->setVisible(m["chips_folder"].toBool());
+        const QString chosenSource = source->currentData().toString();
+        const bool sourceChosen = !chosenSource.isEmpty() && !chosenSource.startsWith('?');
         const bool fresh = source->currentData().toString().isEmpty();     // (not a copy of an image)
         // its firmware lines (one: nothing to choose)
         lines->clear();
         for (const auto &v : groups.at(row)) {
             const QJsonObject o = v.toObject();
-            const QString what = o["line"].toString().isEmpty() ? tr("Creality's") : o["line"].toString();
+            const QString what = o["line"].toString().isEmpty() ? tr("%1's").arg(o["maker"].toString("Creality")) : o["line"].toString();
             lines->addItem(o["state"].toString() == "works" ? what : tr("%1 - untested").arg(what), o["id"].toString());
         }
         lines->setCurrentIndex(qMax(0, lines->findData(m["id"].toString())));
@@ -1628,6 +1678,9 @@ private:
         } else {
             if (!m["proven"].toString().isEmpty())
                 text += tr("<p><b>Tried so far:</b> %1</p>").arg(m["proven"].toString().toHtmlEscaped());
+            if (fromEmmc)
+                text += "<p>" + m["firmware"].toObject()["where"].toString().toHtmlEscaped() + "</p>";
+            else
             text += "<p>" + (m["firmware_at_hand"].toBool() ? tr("Its firmware is at hand.")
                              : m["can_fetch"].toBool() ? tr("Its firmware will be fetched from Creality (about 150 MB).")
                              : tr("<b>Its firmware is missing.</b> Put the file into %1").arg(firmwareDir.toHtmlEscaped())) + "</p>";
@@ -1635,7 +1688,7 @@ private:
         about->setText(text);
         if (!named)
             name->setText(tr("My %1").arg(m["name"].toString()));
-        make->setEnabled(can && (m["firmware_at_hand"].toBool() || m["can_fetch"].toBool()));
+        make->setEnabled(can && (fromEmmc ? sourceChosen : (m["firmware_at_hand"].toBool() || m["can_fetch"].toBool())));
         name->setEnabled(can);
         source->setEnabled(can);
         lines->setEnabled(lines->isEnabled() && can);
@@ -1681,6 +1734,9 @@ private:
         QJsonObject chosen;
         if (loader->isEnabled() && !loader->currentData().toString().isEmpty())
             chosen["boot"] = loader->currentData().toString();
+        // the chips' firmware folder (a printer made from its eMMC)
+        if (chips->isVisible() && !chips->currentData().toString().isEmpty() && chips->currentData().toString() != "?")
+            chosen["chips"] = chips->currentData().toString();
         // developer access: the adb daemon that comes with this program, and the shell, as the board has them
         if (developer->isEnabled()) {
             const QJsonObject dev = list.at(models->currentRow()).toObject()["developer"].toObject();
@@ -1696,6 +1752,7 @@ private:
         models->setEnabled(false);
         name->setEnabled(false);
         source->setEnabled(false);
+        chips->setEnabled(false);
         lines->setEnabled(false);
         loader->setEnabled(false);
         dials->setEnabled(false);
@@ -1734,6 +1791,7 @@ private:
                       log->appendPlainText(tr("Failed: %1").arg(r["error"].toString()));
                       untested->setEnabled(true);
                       models->setEnabled(true);
+                      chips->setEnabled(true);
                       pick(models->currentRow());      // (the choices, as the model has them)
                       dials->setEnabled(true);
                   }
@@ -1749,7 +1807,31 @@ private:
     QListWidget *models;
     QLabel *about;
     QLineEdit *name;
-    QComboBox *source, *lines, *loader;
+    QComboBox *source, *lines, *loader, *chips;
+    QWidget *chipsLabel = nullptr;
+    QStringList images;         // whole images in the work folder's "images"
+    int sourcesFor = -1;        // what the storage list is filled for: 0 the firmware's, 1 an owner's eMMC
+
+    // The storage list: a new image from the firmware or a copy of an image of the work folder; for a
+    // printer made from its owner's eMMC (the Creator 5) a folder of its dumps or an image file instead.
+    void fillSources(bool emmc)
+    {
+        if (sourcesFor == int(emmc))
+            return;
+        sourcesFor = int(emmc);
+        source->clear();
+        if (emmc) {
+            // (nothing chosen yet: "Make it" waits for the printer's eMMC)
+            source->addItem(tr("Choose the printer's eMMC:"), QStringLiteral("?"));
+            source->addItem(tr("An eMMC image file..."), QStringLiteral("?image"));
+            source->addItem(tr("A folder of the printer's eMMC dumps..."), QStringLiteral("?dumps"));
+        } else {
+            source->addItem(tr("New, from the firmware (as it leaves the factory)"), QString());
+        }
+        for (const auto &v : images)
+            source->addItem(tr("A copy of %1").arg(QFileInfo(v).fileName()), v);
+        source->setCurrentIndex(0);
+    }
     QPlainTextEdit *log;
     QProgressBar *bar;
     QDialogButtonBox *buttons;

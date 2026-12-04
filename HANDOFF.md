@@ -9375,3 +9375,54 @@ Creator 5 chips with OpenCreator's Kalico builds (eBoard n32g455ccl7, heaterBoar
 levelBoard n32g430f8s7 woken from the boot stage, also after its reset; mainboard gd32h737vgt6;
 each 1.0000 of CLOCK_FREQ), and Klipper's `debug_read` of 0x1FF0F7C0/C2 gives 1650/1100 - the
 same as before these commits.
+
+## The Creator 5 in the launcher: create, start, view, stop (2026-12-04)
+
+The Creator 5 and Creator 5 Pro are printers the launcher makes and runs like the others (state
+"untested": listed with "Show untested printers").
+
+- **Making one** (`flashforge.rs`, image kind `flashforge-emmc`): FlashForge publishes nothing to
+  download, so a printer is made from its owner's eMMC:
+  `scribbler create NAME flashforge-creator5[-pro] IMAGE|DUMPS chips=DIR [adb=on]`.
+  IMAGE is a whole eMMC image (copied sparse; refused without a GPT with ota, kernel and rootfs);
+  DUMPS a folder of `dd` dumps (mmcblk0-first8M.img, mmcblk0p1..7.img), put together in Rust as
+  tools/c5-disk.py does (same layout, backup GPT, sparse; a missing partition left as zeros) - so
+  no Python is needed on the host. chips=DIR: a folder with mainBoardGD.hex, eBoard.hex,
+  heaterBoard.hex, levelBoard.hex (OpenCreator's Kalico builds or FlashForge's own); without it,
+  FlashForge's from the image's usershare /PROGRAM/control/<newest version>/. Klipper's
+  configuration is read out of the image (OpenCreator's userdata /opencreator/klipper/config, else
+  FlashForge's usershare /klipper/runConfig) into the printer's cfg/, with printer.model.cfg
+  written for the model chosen (Pro: `[include printer.pro.cfg]`); a note when the image's
+  app_startup.sh says the other model. The New printer dialog offers, for these two, "An eMMC
+  image file..." / "A folder of the printer's eMMC dumps..." and a "Chip firmware" row
+  (selftest words `source PATH`, `chips DIR`).
+- **adb** (adb=on, the dialog's Developer access): the static nocry-adbd-mipsel (NaN-2008, FPXX:
+  runs on the X2600's FP64 kernel) onto usershare as /usr/prog/scribbler/nocry-adbd with
+  adb.sh, started from a line put in as the second of /usr/prog/module/driver.sh (run by the
+  rootfs's S11module_driver_default; OpenCreator's early hook). The rootfs's own S90adb is
+  Ingenic's USB-gadget adb and wants an adbd in the read-only squashfs's PATH ("adbd not
+  installed, exit"). adb goes over the USB network, guest port 5555; not over USB.
+- **The board** (boards.json "creator5"): network "ethernet" is a USB Ethernet adapter
+  (`-netdev user,...` + `-device usb-net`: the new "device" of a board's network, runner.rs),
+  which the guest takes as usb0 (cdc_ether); its forwards as other printers' (Fluidd on
+  net_port, Moonraker on net_port+3). `usb-hub=none` by default: behind our USB 2.0 hub
+  cdc_ether times out (-145) - a hub/DWC2 matter to fix separately (setting usb_hub still
+  overrides). The chips start plainly (no Creality loader, no line-rate), in printer.cfg's order
+  (eboard, mcu, eheaterboard, levelboard on ttyS5/2/4/7), all on the run's one clock file.
+  Data partition "userdata". No development shell (no spare UART set up).
+
+**SEEN (2026-12-04, no speed-ups; my own builds of the CLI and window, the emulators installed
+at ea007e2):** a Creator 5 Pro made by `create` from a copy of the "OpenCreator on public parts"
+image (pr1/c5pub, assembled by the debug job) with OpenCreator's Kalico chip builds and adb=on;
+started: board and four chips, all four MCUs connected (gd32h737vgt6, n32g455ccl7, n32g455rel7,
+n32g430f8s7, Kalico d949eb53), Klipper ready through Moonraker 80 s after the second start,
+`scribbler gcode ID M105` answered, `scribbler adb ID` a shell (usb0 10.0.2.15), GrumpyScreen
+in the screen's picture (upside down with the installed emulator - 3bcaedb turns it - and often
+black: the DPU flicker the debug job works on); stopped, started again, stopped. A Creator 5 made
+through the New printer dialog (on a private display) from the same image with Developer access.
+The window's view opened on it (`--view`). Not seen: a start from the owner's open launcher (it
+needs a build with this commit), homing or a print, the stock FlashForge line, a printer from a
+folder of dumps (unit test only: `flashforge::tests`).
+
+Checks: cargo test (core 210 passed), `cargo check --target x86_64-pc-windows-gnu` clean,
+describe-all byte-identical for every model.

@@ -18,7 +18,7 @@ const USAGE: &str = "usage: scribbler <command>
   list                               the printers
   models [--all]                     the printers that can be made and have been seen to work; --all: also the
                                      untested ones, and those the emulator cannot run yet, with the reason
-  create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=on|ADBD] [without=LINK,LINK...] [print=P] [hardware=H]
+  create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=on|ADBD] [without=LINK,LINK...] [chips=DIR] [print=P] [hardware=H]
                                      make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE).
                                      A printer with several firmware lines has a MODEL for each (see models).
                                      boot: the boot loader of a new Ingenic printer (the Nebula Pad's and the K1's
@@ -38,7 +38,13 @@ const USAGE: &str = "usage: scribbler <command>
                                      Wi-Fi once joined on its screen.
                                      On the Snapmaker U1 adb= also turns on Snapmaker's debug mode (/oem/.debug): an IP
                                      address and a status line on the screen, and changes to the system persist (the
-                                     daemon lives there); a U1 made without adb= is as the update makes it
+                                     daemon lives there); a U1 made without adb= is as the update makes it.
+                                     FlashForge's Creator 5 (Pro) is made from its owner's eMMC, never downloaded:
+                                     IMAGE is an eMMC image (tools/c5-disk.py) or a folder of the printer's dd dumps
+                                     (mmcblk0-first8M.img, mmcblk0p1.img ... p7), with chips=DIR: a folder with
+                                     mainBoardGD.hex, eBoard.hex, heaterBoard.hex, levelBoard.hex (OpenCreator's Kalico
+                                     builds or FlashForge's own; without it, FlashForge's from the image if it has
+                                     them). adb=on: nocry-adbd on usershare, over its USB network (port 5555).
   where [--tools]                    the folder the printers are kept in; --tools: also the emulators, debugfs and the
                                      adb daemons this program would use, and where it looks for them
   timing [--emulators] [--seconds N]  how exact this computer's waits are and what a message between emulators costs;
@@ -475,7 +481,7 @@ fn go(args: &[String]) -> Result<()> {
         }
         "create" if args.iter().skip(2).any(|a| a.starts_with("from=")) => jobs::create_from(args, pairs)?,
         "create" => {
-            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=on|ADBD] [without=LINK,LINK...]") };
+            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE|DUMPS] [boot=factory|nocryboot] [shell=on] [adb=on|ADBD] [without=LINK,LINK...] [chips=DIR]") };
             let (options, image): (Vec<String>, Vec<String>) = args[3..].iter().cloned().partition(|a| a.contains('=') && !Path::new(a).exists());
             let mut chosen = serde_json::json!({});
             // the two dials (print=accurate|balanced|fast, hardware=emulated|mixed|simulated): set once it is made

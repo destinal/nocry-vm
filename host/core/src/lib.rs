@@ -26,6 +26,7 @@ pub use ext4fs::mkfs as ext4;
 pub mod fat;
 pub mod fdt;
 pub mod firmware;
+pub mod flashforge;
 pub mod hardware_mods;
 pub mod hw;
 pub mod ingenic;

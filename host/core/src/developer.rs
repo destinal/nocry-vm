@@ -124,7 +124,10 @@ pub fn access(model: &Value) -> Value {
             notes.push("adb comes over a serial line.".into());
         }
     }
-    json!({"can": true, "adb": adb, "shell": shell, "copy": nand || board.image_kind() == crate::sovol::KIND,
+    if adb && board.image_kind() == crate::flashforge::KIND {
+        notes.push("adb goes onto the copy of the printer's eMMC made here (usershare), over its USB network; the dumps or image it is made from stay as they are.".into());
+    }
+    json!({"can": true, "adb": adb, "shell": shell, "copy": nand || board.image_kind() == crate::sovol::KIND || board.image_kind() == crate::flashforge::KIND,
            "why": "", "note": notes.join(" ")})
 }
 

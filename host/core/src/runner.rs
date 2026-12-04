@@ -901,6 +901,13 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         // the emulator's own little network; the printer's servers on ports of this computer
         let fwd: Vec<String> = net_forwards(board, s).iter().map(|(h, g)| format!("hostfwd=tcp:127.0.0.1:{h}-:{g}")).collect();
         let nic = board.network_with(&network, s.settings).map(|(nic, _)| nic).unwrap_or("user");
+        if let Some(device) = board.network_device(&network) {
+            // a network adapter on the board's USB (the Creator 5's usb-net): the same network as a netdev and its device
+            add("-netdev");
+            add(&format!("{nic},id=net0,{}", fwd.join(",")));
+            add("-device");
+            add(&format!("{device},netdev=net0"));
+        } else {
         add("-nic");
         match board.network_pair(&network) {
             Some((first, second, second_nic)) => {
@@ -913,6 +920,7 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
                 add(&ends.get(NET_QMP).qemu_server());
             }
             None => add(&format!("{nic},{}", fwd.join(","))),
+        }
         }
         if let Some(stick) = board.network_stick(&network).filter(|f| s.dir.join(f).is_file()) {
             // a USB stick that tells the printer this network (the SV08's wifi.cfg): its
@@ -1307,6 +1315,23 @@ mod tests {
         let (_, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                       net_port: Some(8405), net_more: &[(4409, 8701)], adb_port: None, chips: &chips[..1], unwired: &[] }, &mut ends);
         assert!(line(&args).ends_with("-nic user,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:8701-:4409"));
+
+        // the Creator 5: its chips plain (no Creality loader), on ttyS2/4/5/7 in printer.cfg's order; no USB hub;
+        // its network a USB Ethernet adapter (usb-net) with the forwards and adb on it
+        let c5 = Board::by_id("creator5").unwrap();
+        let chips = [chip(0, "eboard", 5), chip(1, "mcu", 2), chip(2, "eheaterboard", 4), chip(3, "levelboard", 7)];
+        assert!(line(&chip_args(&c5, &Value::Null, &chips[1], Path::new("/m/fw/mainBoardGD.hex"), &mut ends))
+                .contains("-M printer-boards,desc=printer.json,chip=1,world=world -kernel /m/fw/mainBoardGD.hex "));
+        let settings = json!({"network": "ethernet", "adb": true});
+        let (machine, args) = board_args(&c5, &BoardStart { name: "C5", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: Some(8405), net_more: &[], adb_port: Some(5560), chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "creator5,usb-hub=none");
+        let l = line(&args);
+        assert!(l.contains("-serial chardev:console -serial null -serial unix:pad-mcu.sock -serial null -serial unix:pad-eheaterboard.sock \
+                            -serial unix:pad-eboard.sock -serial null -serial unix:pad-levelboard.sock "), "{l}");
+        assert!(l.ends_with("-netdev user,id=net0,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,\
+                             hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:5560-:5555 -device usb-net,netdev=net0"), "{l}");
+        assert!(!l.contains("-nic"));
     }
 
     #[test]

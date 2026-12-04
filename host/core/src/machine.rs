@@ -52,6 +52,11 @@ pub fn models_listed() -> Value {
         // whether a printer of it can be made at all (a model the emulator cannot run yet says why not in "why")
         m["can_make"] = json!(m["state"] != "not yet" && m["pad"].is_string());
         if let Some(b) = Board::of_model(m) {
+            if b.image_kind() == crate::flashforge::KIND {
+                // made from an owner's eMMC (a folder of dumps or an image) and a folder of the chips' firmware: chosen in the dialog
+                m["source_needed"] = json!(["dumps", "image"]);
+                m["chips_folder"] = json!(true);
+            }
             m["board"] = b.summary();
         }
         // the boot loaders a new one can be given, the usual one first (none where the firmware brings its own)
@@ -1626,7 +1631,7 @@ fn disk_usage(path: &Path) -> u64 {
 }
 
 /// Copies an image, leaving holes where it is all zeroes.
-fn copy_sparse(from: &Path, to: &Path, say: &dyn Fn(&str)) -> Result<()> {
+pub(crate) fn copy_sparse(from: &Path, to: &Path, say: &dyn Fn(&str)) -> Result<()> {
     let mut src = std::fs::File::open(from)?;
     let len = src.metadata()?.len();
     let mut dst = std::fs::File::create(to)?;
@@ -1738,6 +1743,15 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let whole = board.image_kind() == crate::sovol::KIND;
     // Snapmaker's update file, unpacked into an eMMC image, the kernel and the chips' firmware (`snapmaker`)
     let snapmaker = board.image_kind() == crate::snapmaker::KIND;
+    // FlashForge's Creator 5: an owner's eMMC (a folder of dumps or an image), the chips' firmware from a folder (`flashforge`)
+    let flashforge = board.image_kind() == crate::flashforge::KIND;
+    if flashforge && source.is_none() {
+        bail!("the {} is made from a printer's eMMC: give a folder of its dumps (with {}) or an eMMC image, and chips=DIR with the chips' firmware \
+               unless the image has FlashForge's", m["name"].as_str().unwrap_or("model"), crate::flashforge::DUMP_HEAD);
+    }
+    if !flashforge && options["chips"].is_string() {
+        bail!("chips=DIR is for printers made from an eMMC (the Creator 5)");
+    }
     // an update file given in the image's place (Snapmaker's own of another version, or one built
     // from it by someone else): the printer is made from it as from the model's own firmware
     let (update, source) = match source {
@@ -1780,8 +1794,8 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
     }
     for k in options.as_object().into_iter().flatten().map(|(k, _)| k) {
-        if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "boot") {
-            bail!("unknown option \"{k}\" (shell=on, adb=on|FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot)");
+        if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "boot" | "chips") {
+            bail!("unknown option \"{k}\" (shell=on, adb=on|FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot, chips=DIR)");
         }
     }
     // the boot loader: chosen for a new image of a board that has a choice
@@ -1803,11 +1817,11 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             // the K1 family's CFS-C line (`ingenic::initramfs_development`)
             bail!("without=: the {}'s start-up scripts are in its read-only squashfs; none can be switched off", m["name"].as_str().unwrap_or("model"));
         }
-        if !(allwinner || nand || whole || ingenic || snapmaker) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && !board.has_adb())
-            || ((whole || snapmaker) && !dev.without.is_empty()) {
+        if !(allwinner || nand || whole || ingenic || snapmaker || flashforge) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && !board.has_adb())
+            || ((whole || snapmaker || flashforge) && !dev.without.is_empty()) {
             bail!("the {} has no such development services", m["name"].as_str().unwrap_or("model"));
         }
-        if source.is_some() && !nand && !whole {
+        if source.is_some() && !nand && !whole && !flashforge {
             bail!("development services go into a new image only, not into a copy of an existing one");
         }
         if let (Some(adbd), Some(arch)) = (&dev.adb, board.adb_arch()) {
@@ -1820,6 +1834,26 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let dir = paths::machines().join(&id);
     std::fs::create_dir_all(&dir)?;
     let made = (|| -> Result<()> {
+        if let (true, Some(src)) = (flashforge, source) {
+            // the Creator 5: the owner's eMMC, the chips' firmware, the configuration out of it (`flashforge`)
+            let chips = options["chips"].as_str().filter(|c| !c.is_empty()).map(Path::new);
+            let made = crate::flashforge::new_printer(&m, src, chips, &dir, say)?;
+            if let Some(adbd) = &dev.adb {
+                crate::flashforge::add_adb(&dir.join("disk.img"), adbd, say)?;
+            }
+            let mut meta = json!({"name": name, "model": model_id, "created": now(), "firmware": made,
+                                  "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
+            if dev.adb.is_some() {
+                meta["settings"]["adb"] = json!(true);
+            }
+            let mach = Machine { id: id.clone(), dir: dir.clone(), meta };
+            mach.save()?;
+            if let Some(note) = mach.prepare()? {
+                say(&note);
+            }
+            say("ready");
+            return Ok(());
+        }
         let os = match update {
             Some(file) => file.to_path_buf(),
             None => firmware::for_model(&m, say)?,

@@ -50,6 +50,8 @@
 //!   is plugged in while the printer has that network (`sovol`). A kind that is two networks
 //!   at once (the K1 Max's "both": Ethernet and Wi-Fi) names them in "links", its first -nic
 //!   being "nic", the second "second"; the printer's port forwards follow the one in use (`runner`).
+//!   "device": the network is that device on the board's USB (-netdev with -device, not -nic:
+//!   the Creator 5's USB Ethernet adapter, "usb-net", which its Linux takes as usb0, cdc_ether).
 //! - "wifi": the Wi-Fi chips the emulator can put on this board, for a printer whose setting
 //!   "wifi" names one in the place of the board's own ("chips"; "none": no chip): given to the
 //!   machine as "option"=chip. "networks": the kinds of network a printer then has, where the
@@ -289,6 +291,11 @@ impl Board {
     pub fn network(&self, kind: &str) -> Option<(&str, Option<&str>)> {
         let n = self.v["networks"].get(kind)?;
         Some((n["nic"].as_str().unwrap_or("user"), n["option"].as_str()))
+    }
+
+    /// The device a kind of network is on the board's USB ("usb-net"), where it is not the board's own -nic.
+    pub fn network_device(&self, kind: &str) -> Option<&str> {
+        self.v["networks"].get(kind)?["device"].as_str()
     }
 
     /// A kind of network that is two at once ("both"): (the first's name, the second's name, the
