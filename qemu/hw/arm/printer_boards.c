@@ -152,6 +152,30 @@ static bool pad_closed(double pad_x, double pad_y, double reach, double top, dou
 }
 
 /*
+ * A tip (the FlashForge Creator 5's probe pin or a nozzle) over a bed whose top is at `top` (0 with
+ * the build plate on, minus its thickness without), z mm over the plate's top: how far what is
+ * under it pushes it up (*up), and how far it presses a round cup in the bed (returned; cup_r < 0:
+ * none, or the plate covers it) - the cup's middle at cup_x, cup_y, cup_r as far as the tip's
+ * middle can go in it, its bottom `depth` under the bed's top and its wall `wall` thick.  The
+ * cup gives under a press on its bottom or on its wall; the pin only under one from below.
+ */
+static double eddy_tip(double top, double cup_x, double cup_y, double cup_r, double depth, double wall,
+                       double x, double y, double z, double *up)
+{
+    double floor = top, side = 1e3, cup = 0, r = hypot(x - cup_x, y - cup_y);
+
+    if (cup_r >= 0 && r < cup_r + wall) {
+        floor = top - depth;
+        if (z < top) {                          /* down in the cup: its wall is beside the tip */
+            side = cup_r - r;
+        }
+        cup = MAX(0, floor - z) + MAX(0, -side);
+    }
+    *up = MAX(0, floor - z);
+    return cup;
+}
+
+/*
  * A filament selector on the tool head (the SPARKX i8's, [filament_selector_opt]): a disc
  * turned by a DC motor through a ring of npos places, each with its own pattern of three
  * light barriers, and all three dark between the places.  The tool head's firmware runs the
@@ -1496,6 +1520,23 @@ int main(void)
               gantry_height(CX, CY, h, 410, 420) == 4 && gantry_height(CX, CY, h, 410, -10) == 3, "gantry: each corner is as high as its motor holds it");
         CHECK(fabs(gantry_height(CX, CY, h, 175, 205) - 2.5) < 1e-9, "gantry: the middle is the corners' mean (%g)", gantry_height(CX, CY, h, 175, 205));
     }
+    /* the Creator 5's eddy pins (eddy_tip()): its cup at 15.8, 215.28, radius 4, 1 mm deep, a 1 mm wall; the plate 1 mm */
+    {
+        double up, cup;
+
+        cup = eddy_tip(0, 15.8, 215.28, -1, 1, 1, 15.8, 215.28, -0.05, &up);
+        CHECK(cup == 0 && fabs(up - 0.05) < 1e-9, "eddy: with the plate on, the pin is pushed up by the plate over the cup, the cup feels nothing");
+        cup = eddy_tip(-1, 15.8, 215.28, 4, 1, 1, 43, 226, -1.02, &up);
+        CHECK(cup == 0 && fabs(up - 0.02) < 1e-9, "eddy: without it, the bed's top 1 mm lower away from the cup");
+        cup = eddy_tip(-1, 15.8, 215.28, 4, 1, 1, 15.8, 215.28, -1.5, &up);
+        CHECK(cup == 0 && up == 0, "eddy: a tip down in the cup, off its bottom and wall, touches nothing");
+        cup = eddy_tip(-1, 15.8, 215.28, 4, 1, 1, 15.8, 215.28, -2.03, &up);
+        CHECK(fabs(cup - 0.03) < 1e-9 && fabs(up - 0.03) < 1e-9, "eddy: on the cup's bottom both feel it");
+        cup = eddy_tip(-1, 15.8, 215.28, 4, 1, 1, 15.8 + 4.04, 215.28, -1.4, &up);
+        CHECK(fabs(cup - 0.04) < 1e-9 && up == 0, "eddy: against its wall the cup alone gives (%g)", cup);
+        cup = eddy_tip(-1, 15.8, 215.28, 4, 1, 1, 15.8 + 4.5, 215.28, -0.98, &up);
+        CHECK(cup == 0 && up == 0, "eddy: over its rim, above the bed's top, nothing");
+    }
 
     /* power-on: the gantry 20 mm up and askew, as the simulator starts it */
     for (i = 0; i < 4; i++) {
@@ -2366,7 +2407,24 @@ typedef struct BoardDesc {
         bool invert;                /* low when closed */
         double z;
         double off[2];              /* where it is beside the nozzle ("probe_offset"): it reads the height there */
+        /* a probe that is a pin pushed up by what it touches, its travel sensed by a coil whose oscillator a chip
+           counts (the FlashForge Creator 5's; "coil": see eddy_pin_press()); coil.pin NOPIN: a plain switch */
+        struct {
+            int pin;
+            double hz, hz_per_mm;   /* its frequency with the pin free, and how much each mm pushed in adds */
+        } coil;
     } probe;
+    /*
+     * The FlashForge Creator 5's levelBoard ("fixture"): a round cup in the bed under the build
+     * plate (x, y its middle; radius: as far as a tip's middle can go in it; depth: its bottom under
+     * the bed's top), held on a spring and sensed by a coil the levelBoard's chip counts on `pin`:
+     * a tip pressing its bottom or its wall changes the frequency.  See eddy_fixture_press().
+     * pin NOPIN: none.
+     */
+    struct {
+        int pin;
+        double hz, hz_per_mm, x, y, radius, depth;
+    } fixture;
     /*
      * Four Z motors, one at each corner of a gantry (the SV08; "z_motors"): see
      * gantry_height().  The first is the Z axis' own motor (axis[AXIS_Z], the world's
@@ -3811,6 +3869,79 @@ static double nozzle_press(BoardState *s, int head, double *clear)
     return MIN(MAX(0, floor - z) + MAX(0, -side), COIL_PRESS_MAX);
 }
 
+/*
+ * ---- the FlashForge Creator 5's eddy pins ----
+ * Two oscillators whose frequency the firmware watches for a change [Kalico's c5_eboard.c and
+ * c5_levelboard.c: the chip's clock counted over 500 of the coil's swings, against a baseline it
+ * takes while the count has stood still for 2 s]:
+ *   the probe pin on the bare carriage (the eBoard's, counted by TIM1 on PA12; the
+ *     configuration's [probe]): pushed up by what is under it - the build plate, the bed, the
+ *     bottom of the levelBoard's cup - its frequency rising with the push;
+ *   the levelBoard's cup in the bed under the plate ("fixture", counted by TIM8 on PA0): pressed
+ *     on its bottom or its wall by the pin or by the nozzle of the head on the carriage [the
+ *     firmware's offset calibration touches its bottom, then its wall from the middle outwards:
+ *     Kalico's creator5_toolchanger.py, OpenCreator's CREATOR5_TOOLCHANGER.md].
+ * The world's Z is the pin's tip over the build plate (less probe.z): the configuration's z_offset
+ * 0 puts the probe's trigger at Z 0.  The frequencies, what a millimetre does to them and the
+ * cup's size and depth are guesses (cfg.rs says so).
+ */
+#define EDDY_PRESS_MAX  2.0         /* mm: the pin and the cup give no further */
+#define EDDY_WALL_MM    1.0         /* the cup's wall: this far beyond its radius the bed's top begins */
+
+/* a tip at x, y, z mm over the bed's top there with the plate on: how far what is under it pushes it up (*up), and
+   how far it presses the cup (returned) - eddy_tip() */
+static double eddy_contact(BoardState *s, double x, double y, double z, double *up)
+{
+    const BoardDesc *d = s->d;
+    bool cup = s->w->plate_off && d->fixture.pin != NOPIN;
+    double p = eddy_tip(s->w->plate_off ? -d->dock.plate : 0, d->fixture.x, d->fixture.y, cup ? d->fixture.radius : -1,
+                        d->fixture.depth, EDDY_WALL_MM, x, y, z, up);
+
+    *up = MIN(*up, EDDY_PRESS_MAX);
+    return MIN(p, EDDY_PRESS_MAX);
+}
+
+/* how far the carriage's probe pin is pushed in, mm */
+static double eddy_pin_press(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    double up;
+
+    eddy_contact(s, coordinate(s, AXIS_X) + d->probe.off[0], coordinate(s, AXIS_Y) + d->probe.off[1],
+                 height_beside(s, d->probe.off[0], d->probe.off[1]) - d->probe.z, &up);
+    return up;
+}
+
+/* how far the levelBoard's cup is pressed, mm: by the pin, or by the nozzle of the head on the carriage */
+static double eddy_fixture_press(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    World *w = s->w;
+    double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y), up, p;
+
+    p = eddy_contact(s, x + d->probe.off[0], y + d->probe.off[1], height_beside(s, d->probe.off[0], d->probe.off[1]) - d->probe.z, &up);
+    if (w->tool_on > 0 && w->tool_on <= NPLACE) {
+        const float *o = w->head_off[w->tool_on - 1];
+
+        p = MAX(p, eddy_contact(s, x + o[0], y + o[1], height_beside(s, o[0], o[1]) + o[2], &up));
+    }
+    return p;
+}
+
+/* the frequency on a pin of the board's (P()) if it is one of these oscillators', else -1 */
+static double eddy_count_hz(BoardState *s, int pin)
+{
+    const BoardDesc *d = s->d;
+
+    if (pin == d->probe.coil.pin) {
+        return d->probe.coil.hz + d->probe.coil.hz_per_mm * eddy_pin_press(s);
+    }
+    if (pin == d->fixture.pin) {
+        return d->fixture.hz + d->fixture.hz_per_mm * eddy_fixture_press(s);
+    }
+    return -1;
+}
+
 static int coil_of(BoardState *s, int mcu, int chip_pin)
 {
     int i;
@@ -3828,8 +3959,11 @@ static double board_count_hz(void *opaque, int chip_pin)
     McuLink *l = opaque;
     BoardState *s = l->board;
     int i = coil_of(s, l->index, chip_pin);
-    double clear;
+    double clear, eddy = eddy_count_hz(s, P(l->index, 'A', 0) + chip_pin - GD32_PIN('A', 0));
 
+    if (eddy >= 0) {
+        return eddy;
+    }
     return i < 0 ? 0 : s->d->coil[i].hz + s->d->dock.hz_per_mm * nozzle_press(s, s->d->coil[i].head, &clear);
 }
 
@@ -7929,6 +8063,19 @@ static const BoardDesc *desc_load(const char *path)
     d->probe.z = desc_num(sub, "z", 2);
     d->probe.off[0] = desc_item(qdict_get_qlist(o, "probe_offset"), 0, 0);
     d->probe.off[1] = desc_item(qdict_get_qlist(o, "probe_offset"), 1, 0);
+    /* the Creator 5's eddy pins: the carriage's probe pin and the levelBoard's cup */
+    sub = sub ? qdict_get_qdict(sub, "coil") : NULL;
+    d->probe.coil.pin = desc_pin(sub, "pin");
+    d->probe.coil.hz = MAX(0, desc_num(sub, "hz", 0));
+    d->probe.coil.hz_per_mm = desc_num(sub, "hz_per_mm", 0);
+    sub = qdict_get_qdict(o, "fixture");
+    d->fixture.pin = desc_pin(sub, "pin");
+    d->fixture.hz = MAX(0, desc_num(sub, "hz", 0));
+    d->fixture.hz_per_mm = desc_num(sub, "hz_per_mm", 0);
+    d->fixture.x = desc_num(sub, "x", 0);
+    d->fixture.y = desc_num(sub, "y", 0);
+    d->fixture.radius = MAX(0, desc_num(sub, "radius", 0));
+    d->fixture.depth = MAX(0, desc_num(sub, "depth", 0));
     /* a gantry on four Z motors; the nozzle's pressure switch; the heaters' own thermistors */
     l = qdict_get_qlist(o, "z_motors");
     i = 0;

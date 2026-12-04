@@ -1032,6 +1032,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             guesses.push("the switch probe closes with the nozzle 2 mm over the bed".into());
         }
     }
+    creator5_eddy(&p, &mut d, &mut guesses);
 
     // strips of lights
     let mut leds = Vec::new();
@@ -1317,6 +1318,60 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     sovol_gantry(&p, &mut d, &mut guesses);
     unwired_sensors(&p, &mut d);
     Ok((Value::Object(d), guesses))
+}
+
+/// The FlashForge Creator 5's eddy pins ([ff_eddy eboard], [ff_eddy levelboard]; the simulator's
+/// eddy_count_hz()): oscillators whose frequency a chip counts with a timer on its external-clock
+/// pin - the N32G455's TIM1 on PA12, the N32G430's TIM8 on PA0 (Kalico's c5_eboard.c,
+/// c5_levelboard.c). The one on the chip of the [probe] pin (the eBoard's virtual PG0) is the
+/// carriage's probe pin, pushed up by what it touches: "probe" gets a "coil", its trigger at Z 0
+/// (z_offset 0). The other ([creator5_toolchanger] beside it) is the levelBoard: the cup in the
+/// bed that the offset calibration touches, "fixture". Where things are comes from the factory
+/// calibration figures of [creator5_toolchanger]: T0's nozzle (the carriage's place) centred on
+/// the cup at t0_measure_x/y, the bare carriage's pin centred on it at station_x/y - so the pin
+/// sits (t0_measure - station) from the carriage's place, which "probe_offset" says (the
+/// configuration's [probe] x/y_offset is said to differ). Not measured: the frequencies, how a
+/// millimetre pushed in changes them, the cup's size and depth.
+fn creator5_eddy(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<String>) {
+    let eddies: Vec<String> = p.cfg.iter().filter(|(n, _)| n.starts_with("ff_eddy "))
+        .filter_map(|(_, s)| Some(s.get("mcu")?.trim().trim_start_matches("mcu").trim().to_string())).collect();
+    if eddies.is_empty() || d.get("probe").is_none() {
+        return;
+    }
+    // the chip's counting pin, by what the chip is
+    let family = |chip: &str| d["mcus"].as_array()?.iter().find(|m| m["name"] == json!(chip))?["family"].as_str().map(str::to_string);
+    let counter = |chip: &str| match family(chip)?.as_str() {
+        "n32g455" => p.pin(Some(&format!("{chip}:PA12"))),
+        "n32g430" => p.pin(Some(&format!("{chip}:PA0"))),
+        _ => None,
+    };
+    let probe_chip = d["probe"]["pin"].as_str().and_then(|s| s.split_once(':')).and_then(|(i, _)| p.mcus.get(i.parse::<usize>().ok()?)).cloned();
+    let Some(coil) = eddies.iter().find(|c| Some(*c) == probe_chip.as_ref()).and_then(|c| counter(c)) else { return };
+    let tc = p.sec("creator5_toolchanger");
+    // the levelBoard: the other one, with the tool changer's calibration beside it
+    let level = eddies.iter().filter(|c| Some(*c) != probe_chip.as_ref()).find_map(|c| Some((c.clone(), counter(c)?))).filter(|_| tc.is_some());
+    let (t0, station) = ([num(tc, "t0_measure_x", 15.8), num(tc, "t0_measure_y", 215.28)], [num(tc, "station_x", 28.815), num(tc, "station_y", 215.097)]);
+    let (hz, hz_per_mm) = (2.0e6, 60000.0);
+    d["probe"]["coil"] = json!({"pin": coil, "hz": hz, "hz_per_mm": hz_per_mm});
+    d["probe"]["z"] = json!(0.0);
+    guesses.retain(|g| !g.starts_with("the switch probe closes"));
+    let off = if tc.is_some() {
+        [round3(t0[0] - station[0]), round3(t0[1] - station[1])]
+    } else {
+        let t = p.sec("probe");
+        [num(t, "x_offset", 0.0), num(t, "y_offset", 0.0)]
+    };
+    d.insert("probe_offset".into(), json!(off));
+    guesses.push(format!("the probe is a pin on the carriage, sensed by a coil the {} chip counts: {} MHz with the pin free, {} kHz more for each \
+                          millimetre it is pushed in (the firmware triggers at a 20-count change: about {:.3} mm); it sits at {:?} mm from the \
+                          carriage's place (the factory calibration's figures) - not measured", probe_chip.unwrap_or_default(), hz / 1e6,
+                         hz_per_mm / 1e3, 20.0 / (144e6 * 500.0 / hz) * hz / hz_per_mm, off));
+    let Some((chip, pin)) = level else { return };
+    let (hz, radius, depth) = (2.2e6, 4.0, 1.0);
+    d.insert("fixture".into(), json!({"pin": pin, "hz": hz, "hz_per_mm": hz_per_mm, "x": t0[0], "y": t0[1], "radius": radius, "depth": depth}));
+    guesses.push(format!("the {chip}'s cup in the bed under the build plate, at X {} Y {} (T0's factory calibration): {radius} mm for a tip's \
+                          middle to move in it, its bottom {depth} mm under the bed's top, on a spring sensed by a coil ({} MHz, {} kHz for each \
+                          millimetre it is pressed) - not measured", t0[0], t0[1], hz / 1e6, hz_per_mm / 1e3));
 }
 
 /// Thermistors the configuration has on an analogue input that nothing above wires - a
