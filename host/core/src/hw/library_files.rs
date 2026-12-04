@@ -29,6 +29,8 @@ const FILES: &[(&str, &str)] = &[
     ("boards/creality/nebula-pad.json", include_str!("../../parts/boards/creality/nebula-pad.json")),
     ("boards/creality/v4-mainboard.json", include_str!("../../parts/boards/creality/v4-mainboard.json")),
     ("boards/creality/v4-t113.json", include_str!("../../parts/boards/creality/v4-t113.json")),
+    ("boards/flashforge/creator5-mainboard.json", include_str!("../../parts/boards/flashforge/creator5-mainboard.json")),
+    ("boards/flashforge/creator5-x2600.json", include_str!("../../parts/boards/flashforge/creator5-x2600.json")),
     ("boards/generic/klipper-can-toolhead.json", include_str!("../../parts/boards/generic/klipper-can-toolhead.json")),
     ("boards/snapmaker/u1-mainboard.json", include_str!("../../parts/boards/snapmaker/u1-mainboard.json")),
     ("boards/snapmaker/u1-rk3562.json", include_str!("../../parts/boards/snapmaker/u1-rk3562.json")),

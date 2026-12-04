@@ -1,0 +1,25 @@
+{
+  "schema": "board",
+  "id": "flashforge/creator5-mainboard",
+  "name": "Creator 5 mainboard chip (mainBoardGD, GD32H737)",
+  "about": "The Creator 5's GD32H737 (qemu/hw/arm/gd32h737.c, board creator5): its motors through its own H-bridges, on the SoC's ttyS2. Its pins are not described here yet.",
+  "chips": [
+    {
+      "id": "mcu",
+      "family": "gd32h737"
+    }
+  ],
+  "fits": [
+    {
+      "model": "flashforge-creator5",
+      "chip": "mcu"
+    },
+    {
+      "model": "flashforge-creator5-pro",
+      "chip": "mcu"
+    }
+  ],
+  "connectors": {},
+  "labels_known": false,
+  "sources": ["qemu/hw/arm/gd32h737.c", "host/core/src/models.json \"chips\""]
+}

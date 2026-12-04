@@ -1,0 +1,24 @@
+{
+  "schema": "board",
+  "id": "flashforge/creator5-x2600",
+  "name": "Creator 5 mainboard SoC (Ingenic X2600)",
+  "about": "A host board: the SoC that runs the printer's Linux and Klipper; its emulator and options are boards.json's.",
+  "host": {
+    "board": "creator5",
+    "variant": null
+  },
+  "chips": [],
+  "fits": [
+    {
+      "model": "flashforge-creator5",
+      "chip": "host"
+    },
+    {
+      "model": "flashforge-creator5-pro",
+      "chip": "host"
+    }
+  ],
+  "connectors": {},
+  "labels_known": false,
+  "sources": ["host/core/src/boards.json \"creator5\"", "host/core/src/models.json pad"]
+}
