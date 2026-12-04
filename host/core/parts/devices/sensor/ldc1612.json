@@ -1,0 +1,30 @@
+{
+ "schema": "device",
+ "id": "sensor/ldc1612",
+ "kind": "sensor",
+ "name": "TI LDC1612 inductance-to-digital converter (with its coil)",
+ "machine_kinds": [
+  "attached-probe"
+ ],
+ "about": "Two-channel LDC on I2C (0x2a), channel 0 converting a flat coil's LC tank; the coil's frequency rises as the bed's metal nears: f = f_far / sqrt(1 - k0 exp(-d / d0)) (defaults 3.0 MHz, 0.12, 2.5 mm).",
+ "pins": {
+  "sda": {
+   "dir": "bus"
+  },
+  "scl": {
+   "dir": "bus"
+  }
+ },
+ "params": {
+  "address": 42,
+  "clkin_hz": 12000000,
+  "f_far_hz": 3000000,
+  "k0": 0.12,
+  "d0_mm": 2.5,
+  "noise_hz": 20
+ },
+ "sources": [
+  "TI LDC1612 datasheet (SNOSCZ5)",
+  "qemu/hw/misc/scribbler_ldc1612.h"
+ ]
+}

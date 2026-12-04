@@ -1,0 +1,53 @@
+{
+ "schema": "board",
+ "id": "bigtreetech/btt-eddy-usb",
+ "name": "BIGTREETECH Eddy (USB)",
+ "about": "An eddy-current probe that is a Klipper chip of its own: an RP2040 on USB, a TI LDC1612 on its I2C0 (gpio20 SDA, gpio21 SCL; i2c0f in Klipper) reading a flat coil over the bed, a thermistor on gpio26. Attached by `scribbler attach ID btt-eddy`; its emulator shares the printer's World.",
+ "chips": [
+  {
+   "id": "eddy",
+   "family": "rp2040"
+  }
+ ],
+ "fits": [],
+ "connectors": {
+  "USB": {
+   "pins": {}
+  }
+ },
+ "pins": {
+  "gpio20": {
+   "uses": [
+    "LDC1612 SDA (i2c0f)"
+   ]
+  },
+  "gpio21": {
+   "uses": [
+    "LDC1612 SCL (i2c0f)"
+   ]
+  },
+  "gpio26": {
+   "uses": [
+    "thermistor (Generic 3950)"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "sensor/ldc1612",
+   "use": "the coil's converter, I2C address 0x2a"
+  }
+ ],
+ "firmware": {
+  "fetch": "tools/fetch-btt-eddy.sh",
+  "file": "btteddy-cd3792bb.uf2",
+  "klipper": "SimpleAF's btteddy.uf2 (pellcorp/kalico fw/K1, Kalico v2026.08.00-36 with eddy-ng); BTT's own instructions: mainline Klipper, RP2040, no boot loader, GENERIC_03H CLKDIV 4, USB"
+ },
+ "labels_known": false,
+ "labels_about": "the pins are BTT's sample configuration's and SimpleAF's btteddy.cfg's; the board's own connector is its USB cable",
+ "sources": [
+  "github.com/bigtreetech/Eddy (README, sample-bigtreetech-eddy.cfg)",
+  "SimpleAF config/btteddy.cfg",
+  "host/core/src/attachments.json probes.btt-eddy"
+ ]
+}

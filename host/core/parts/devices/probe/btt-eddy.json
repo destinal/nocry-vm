@@ -1,0 +1,15 @@
+{
+ "schema": "device",
+ "id": "probe/btt-eddy",
+ "kind": "probe",
+ "name": "BTT Eddy (USB)",
+ "machine_kinds": [
+  "attached-probe"
+ ],
+ "about": "Attachable eddy-current probe of kind eddy: a chip of its own (board bigtreetech/btt-eddy-usb) on the printer's USB socket; the coil sits z mm over the nozzle's tip.",
+ "pins": {},
+ "sources": [
+  "host/core/src/attachments.json probes",
+  "qemu/hw/arm/probe_attached.c.inc (kind eddy)"
+ ]
+}

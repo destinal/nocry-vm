@@ -286,6 +286,9 @@ fn device(m: &Machine, board: &Board, run: &Path, a: &Value, at_start: bool) -> 
 /// (their emulators are running by now) and the adapters' devices.
 pub fn start_args(m: &Machine, board: &Board, run: &Path, ends: &mut Endpoints, say: &dyn Fn(&str)) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::new();
+    // eddy probes that are chips of their own (probes.rs): their USB cables in the socket
+    let run_desc: Value = std::fs::read(run.join("printer.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    args.extend(crate::probes::board_args(&run_desc, usb_bus(m, board).as_deref(), ends));
     for p in placed(m) {
         if let Some((u, _)) = firmware_unit(m, &p) {
             args.push("-chardev".into());

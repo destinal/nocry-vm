@@ -600,8 +600,39 @@ scribbler detach ID bltouch
   on the printer; SimpleAF leaves the load cells' calibration (`#*# [load_cell_probe]`) in the
   SAVE_CONFIG block, which Klipper then refuses ("Option 'sensor_type' ... must be specified"):
   delete those lines, and set `[bltouch] z_offset` to the probe's `z`.
-- **Not built yet**: BTT Eddy / Eddy Duo / Eddy Coil (LDC1612), Cartographer - see HANDOFF.md,
-  "Bed probes". Beacon's firmware is proprietary: not emulated.
+- **Not built yet**: BTT Eddy Duo / Eddy Coil, Cartographer - see HANDOFF.md, "Bed probes".
+  Beacon's firmware is proprietary: not emulated.
+
+### BTT Eddy (USB): a probe that is a Klipper chip of its own
+
+```
+tools/fetch-btt-eddy.sh             # once: the firmware it runs (SimpleAF's btteddy.uf2, fetched and checked)
+scribbler attach ID btt-eddy [x_offset=MM] [y_offset=MM] [z=MM] [name=NAME] [replace|also]
+```
+
+An emulated **RP2040** running the firmware SimpleAF flashes onto a real Eddy, with TI's LDC1612
+on its I2C (`i2c0f`) reading a coil over the simulated bed and a thermistor on `gpio26`. It is
+plugged into the printer's USB socket and shows up as a real one does:
+`/dev/serial/by-id/usb-Klipper_rp2040_<16 hex digits>-if00` (`scribbler attach ID` prints the
+printer.cfg lines with it). `z=` is how high the coil sits over the nozzle's tip (2.5 mm by
+default; BTT: 2-3 mm); the offsets default to SimpleAF's Default K1 mount (x -23, y 0).
+
+- **With SimpleAF on a K1** (seen on a K1C): attach, start the printer, then on the printer
+  `installer.sh --reinstall btteddy --loadcells-zoffset --mount Default` (SimpleAF's btteddy now
+  wants the load cells for the Z offset; eddy-ng is its other way). It finds the Eddy by its
+  by-id name itself.
+- **Calibration has a paper test**, as on a real printer: `BTTEDDY_CALIBRATE_DRIVE_CURRENT`,
+  then **move the head to the bed's middle first** (`G0 X110 Y110`: from X 219 after homing the
+  calibration's own move is out of range, on a real K1C too) and `BTTEDDY_CURRENT_CALIBRATE`.
+  Klipper then waits in a **manual Z probe** ("Use TESTZ to adjust position ... ACCEPT"): that is
+  expected, not a fault. Lower the nozzle with `TESTZ Z=-...` until it touches the paper - in
+  scribbler, `scribbler status ID` shows the true height (`"z"` of the printer: the nozzle over
+  the bed) - stop at about 0.1 mm, `ACCEPT`, then `SAVE_CONFIG`. Then G28 homes Z with the Eddy
+  and `BED_MESH_CALIBRATE` scans (`rapid_scan`).
+- Its temperature is a guess (the room's, warmed by a hot bed the nearer it is); the coil's own
+  drift with temperature is off, so temperature compensation calibrates against a flat curve.
+- Not modelled: the RP2040's USB boot mode (BOOTSEL: SimpleAF's re-flash from the printer), DMA,
+  PIO (the Eddy Duo's CAN mode), the second core.
 
 ## A webcam that shows the printer
 

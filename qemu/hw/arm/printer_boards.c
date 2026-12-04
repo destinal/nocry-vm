@@ -8043,6 +8043,7 @@ static void boards_init(MachineState *machine)
             rp2040_load(s->rp, machine->kernel_filename);
         }
         ap_eddy_init(s);                    /* an eddy probe that is this chip: its LDC1612, its thermistor */
+        s->bootloader = false;              /* (Creality's loader is the printer's own chips', bootloader=on is for them) */
         goto chip_made;
     }
     if (d->stm32[s->chip]) {

@@ -1,0 +1,113 @@
+{
+ "schema": "chip",
+ "id": "rp2040",
+ "name": "Raspberry Pi RP2040",
+ "core": "cortex-m0plus",
+ "clock_hz": 200000000,
+ "pins": [
+  "gpio0",
+  "gpio1",
+  "gpio2",
+  "gpio3",
+  "gpio4",
+  "gpio5",
+  "gpio6",
+  "gpio7",
+  "gpio8",
+  "gpio9",
+  "gpio10",
+  "gpio11",
+  "gpio12",
+  "gpio13",
+  "gpio14",
+  "gpio15",
+  "gpio16",
+  "gpio17",
+  "gpio18",
+  "gpio19",
+  "gpio20",
+  "gpio21",
+  "gpio22",
+  "gpio23",
+  "gpio24",
+  "gpio25",
+  "gpio26",
+  "gpio27",
+  "gpio28",
+  "gpio29"
+ ],
+ "adc": {
+  "gpio26": 0,
+  "gpio27": 1,
+  "gpio28": 2,
+  "gpio29": 3
+ },
+ "peripherals": {
+  "i2c0": {
+   "sda": [
+    "gpio0",
+    "gpio4",
+    "gpio8",
+    "gpio12",
+    "gpio16",
+    "gpio20",
+    "gpio24",
+    "gpio28"
+   ],
+   "scl": [
+    "gpio1",
+    "gpio5",
+    "gpio9",
+    "gpio13",
+    "gpio17",
+    "gpio21",
+    "gpio25",
+    "gpio29"
+   ]
+  },
+  "i2c1": {
+   "sda": [
+    "gpio2",
+    "gpio6",
+    "gpio10",
+    "gpio14",
+    "gpio18",
+    "gpio22",
+    "gpio26"
+   ],
+   "scl": [
+    "gpio3",
+    "gpio7",
+    "gpio11",
+    "gpio15",
+    "gpio19",
+    "gpio23",
+    "gpio27"
+   ]
+  },
+  "usbctrl": {
+   "dm": [
+    "USB_DM"
+   ],
+   "dp": [
+    "USB_DP"
+   ]
+  }
+ },
+ "emulator": {
+  "program": "qemu-system-arm",
+  "machine": "printer-boards",
+  "family": "rp2040",
+  "model": "qemu/hw/arm/rp2040.c, rp2040_usb.c: one Cortex-M0+, our own boot ROM, XIP flash, TIMER, watchdog, ADC, I2C, USBCTRL device mode; no DMA, PIO, second core"
+ },
+ "simulated": false,
+ "klipper_mcu": [
+  "rp2040"
+ ],
+ "about": "The BTT Eddy USB's chip. Klipper's clock is its 1 us TIMER run at the 12 MHz crystal (CLOCK_FREQ 12000000); ADC input 4 is the chip's own temperature sensor (Klipper's ADC_TEMPERATURE).",
+ "sources": [
+  "RP2040 datasheet (Raspberry Pi Ltd): the address map, GPIO functions (section 2.19.2), ADC, I2C, USB",
+  "Klipper's src/rp2040 (i2c.c bus pins, adc.c)",
+  "~/scribbler-work/src/rp2040-design.md"
+ ]
+}

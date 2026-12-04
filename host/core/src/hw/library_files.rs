@@ -1,6 +1,7 @@
 // The parts library's files, compiled in (host/core/parts/). A file added there is added here too:
 // the test `library_files_listed` fails otherwise.
 const FILES: &[(&str, &str)] = &[
+    ("boards/bigtreetech/btt-eddy-usb.json", include_str!("../../parts/boards/bigtreetech/btt-eddy-usb.json")),
     ("boards/creality/cr10se-mainboard.json", include_str!("../../parts/boards/creality/cr10se-mainboard.json")),
     ("boards/creality/cr10se-toolhead.json", include_str!("../../parts/boards/creality/cr10se-toolhead.json")),
     ("boards/creality/hi-bed-board.json", include_str!("../../parts/boards/creality/hi-bed-board.json")),
@@ -40,6 +41,7 @@ const FILES: &[(&str, &str)] = &[
     ("chips/gd32e230.json", include_str!("../../parts/chips/gd32e230.json")),
     ("chips/gd32f303.json", include_str!("../../parts/chips/gd32f303.json")),
     ("chips/gd32h737.json", include_str!("../../parts/chips/gd32h737.json")),
+    ("chips/rp2040.json", include_str!("../../parts/chips/rp2040.json")),
     ("chips/stm32f103.json", include_str!("../../parts/chips/stm32f103.json")),
     ("chips/sun8iw20p1.json", include_str!("../../parts/chips/sun8iw20p1.json")),
     ("devices/accel/adxl345.json", include_str!("../../parts/devices/accel/adxl345.json")),
@@ -74,6 +76,7 @@ const FILES: &[(&str, &str)] = &[
     ("devices/motor/stepper.json", include_str!("../../parts/devices/motor/stepper.json")),
     ("devices/power/u1-mains-watch.json", include_str!("../../parts/devices/power/u1-mains-watch.json")),
     ("devices/probe/bltouch.json", include_str!("../../parts/devices/probe/bltouch.json")),
+    ("devices/probe/btt-eddy.json", include_str!("../../parts/devices/probe/btt-eddy.json")),
     ("devices/probe/crtouch-builtin.json", include_str!("../../parts/devices/probe/crtouch-builtin.json")),
     ("devices/probe/crtouch.json", include_str!("../../parts/devices/probe/crtouch.json")),
     ("devices/probe/inductive.json", include_str!("../../parts/devices/probe/inductive.json")),
@@ -82,6 +85,7 @@ const FILES: &[(&str, &str)] = &[
     ("devices/probe/switch.json", include_str!("../../parts/devices/probe/switch.json")),
     ("devices/probe/tap.json", include_str!("../../parts/devices/probe/tap.json")),
     ("devices/probe/u1-nozzle-coil.json", include_str!("../../parts/devices/probe/u1-nozzle-coil.json")),
+    ("devices/sensor/ldc1612.json", include_str!("../../parts/devices/sensor/ldc1612.json")),
     ("devices/sensor/u1-park-detector.json", include_str!("../../parts/devices/sensor/u1-park-detector.json")),
     ("devices/sound/buzzer.json", include_str!("../../parts/devices/sound/buzzer.json")),
     ("devices/thermistor/ntc-100k.json", include_str!("../../parts/devices/thermistor/ntc-100k.json")),
