@@ -95,9 +95,9 @@ pub fn say_duration(secs: f64) -> String {
 // ---- copying, copy-on-write where the file system can
 
 /// What is not copied out of a printer's directory: what a run leaves (its run directory and
-/// the note of who owns it, the start's log) and the terminals' locks.
+/// the note of who owns it and its lock, the start's log) and the terminals' locks.
 fn left_out(name: &str) -> bool {
-    matches!(name, "run" | "run.owner" | "launch.log" | "machine.json.new" | META) || name.ends_with(".hold") || name.ends_with(".holder")
+    matches!(name, "run" | "run.owner" | "run.lock" | "launch.log" | "machine.json.new" | META) || name.ends_with(".hold") || name.ends_with(".holder")
 }
 
 #[cfg(target_os = "linux")]

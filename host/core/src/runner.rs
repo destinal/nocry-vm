@@ -400,6 +400,15 @@ pub fn run(m: &Machine) -> Result<()> {
         // (the clock they slow down by together) must never be made anew under them
         bail!("this printer is running already");
     }
+    // the run's lock, held until this run has ended and tidied up (`run_lives`)
+    let _lock = match hold_run_lock(&m.dir) {
+        Ok(Some(f)) => Some(f),
+        Ok(None) => bail!("this printer is running already"),
+        Err(e) => {
+            eprintln!("the run's lock file could not be made ({e}): whether the printer runs is asked of its emulator only");
+            None
+        }
+    };
     let run = m.run_dir();
     // a run before this one may still be tidying up (`stop` waits for it, a start by other means may not)
     wait_gone(&m.dir, Duration::from_secs(10));
@@ -468,6 +477,51 @@ fn run_once(m: &Machine, run: &Path) -> Result<bool> {
 /// which a start makes anew.
 pub fn owner_file(dir: &Path) -> std::path::PathBuf {
     dir.join("run.owner")
+}
+
+/// The file a running `scribbler run` holds locked, beside the run directory: whether a printer
+/// runs is told by this lock, which only that run can hold and the system lets go of however
+/// the run ends (an exit, a crash, a kill), on Linux, macOS and Windows alike. Asking the
+/// board's emulator instead (its monitor's greeting within a second) said "off" for a running
+/// printer whenever that monitor was busy with another client - the window's status, a
+/// camera's - or the emulator slow to answer on a loaded host (2026-12-04: a start sent to a
+/// running Creator 5 then quit its emulators, and `wait` reported it off).
+pub fn lock_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("run.lock")
+}
+
+/// This process holds a printer's run lock (it is that printer's `scribbler run`): `run_lives`
+/// leaves the question to the emulator here, as before there was a lock.
+static HOLDS_RUN_LOCK: AtomicBool = AtomicBool::new(false);
+
+/// Takes the run's lock; None: another run holds it.
+fn hold_run_lock(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_file(dir))?;
+    // (`run_lives` elsewhere holds it shared for a moment while it asks: tried again for a second)
+    for _ in 0..20 {
+        match f.try_lock() {
+            Ok(()) => {
+                HOLDS_RUN_LOCK.store(true, Ordering::SeqCst);
+                return Ok(Some(f));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether another process's `scribbler run` holds this printer's run lock (it runs, however
+/// busy its emulators are). False also where nobody has made the lock (a run by an older
+/// scribbler) and in the run itself: there the emulator is asked (`Machine::running`).
+pub fn run_lives(dir: &Path) -> bool {
+    !HOLDS_RUN_LOCK.load(Ordering::SeqCst) && lock_held(&lock_file(dir))
+}
+
+/// Somebody holds this file locked (asked by a lock of our own, let go of at once).
+fn lock_held(file: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(file) else { return false };
+    matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 #[cfg(unix)]
@@ -1295,6 +1349,26 @@ mod tests {
         let mut c = Command::new("qemu-system-arm");
         lifeline(&mut c);
         assert!(c.get_envs().any(|(k, v)| k == "SCRIBBLER_LIFELINE" && v == Some(std::ffi::OsStr::new("1"))));
+    }
+
+    #[test]
+    fn the_run_lock_tells_a_run_that_lives() {
+        let dir = std::env::temp_dir().join(format!("scribbler-runlock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = lock_file(&dir);
+        // no lock file (a run by an older scribbler, or none ever): not told by the lock
+        assert!(!lock_held(&file));
+        // a run holds it: told, however often it is asked (each asking lets its own shared lock go)
+        let run = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&file).unwrap();
+        run.try_lock().unwrap();
+        assert!(lock_held(&file) && lock_held(&file));
+        // the run gone (its file closed, as at any end of the process): not held, and the next run can take it
+        drop(run);
+        assert!(!lock_held(&file));
+        let next = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        assert!(next.try_lock().is_ok());
+        drop(next);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn chip(n: usize, name: &str, uart: u32) -> Chip {

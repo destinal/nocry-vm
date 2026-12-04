@@ -335,7 +335,16 @@ impl Machine {
         Endpoints::load(&self.run_dir())
     }
 
+    /// Switched on: its `scribbler run` lives (it holds the run's lock, `runner::run_lives`) -
+    /// whether or not its board's emulator answers just now, which a busy monitor or host puts
+    /// off. Without that lock (a run by an older scribbler; asked in the run itself): the board's
+    /// emulator answers.
     pub fn running(&self) -> bool {
+        crate::runner::run_lives(&self.dir) || self.pad_answers()
+    }
+
+    /// The board's emulator answers on its monitor within a second.
+    fn pad_answers(&self) -> bool {
         self.endpoints().find("pad-qmp").map(|e| Qmp::connect(&e, Duration::from_secs(1)).is_ok()).unwrap_or(false)
     }
 
@@ -804,7 +813,8 @@ impl Machine {
         let mut child = cmd.spawn().with_context(|| format!("starting {}", paths::cli().display()))?;
         let tie = child.stdin.take().map(Tie);
         let until = Instant::now() + Duration::from_secs(60);
-        while !self.running() {
+        // (started once its board's emulator answers: the run's lock alone is taken before any emulator is)
+        while !self.pad_answers() {
             if child.try_wait()?.is_some() || Instant::now() > until {
                 let _ = child.kill();
                 let text = String::from_utf8_lossy(&tail(&log_path, 2000)).trim().to_string();
