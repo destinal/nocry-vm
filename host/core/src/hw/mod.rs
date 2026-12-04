@@ -114,7 +114,11 @@ pub fn at_start(m: &crate::machine::Machine, d: Value, guesses: Vec<String>) -> 
     }
     let made = compile::printer_json_upto(&hw, Stage::Config)?;
     if made != d {
-        eprintln!("note: printer.json is made from the machine file (hardware.json), which differs from what printer.cfg says now: the machine file is what counts");
+        // (which of the description's keys: a part cfg.rs does not read - a fan_generic's speed signal - is one)
+        let mut keys: Vec<&str> = made.as_object().into_iter().flatten().filter(|(k, v)| d.get(k.as_str()) != Some(*v)).map(|(k, _)| k.as_str()).collect();
+        keys.extend(d.as_object().into_iter().flatten().filter(|(k, _)| made.get(k.as_str()).is_none()).map(|(k, _)| k.as_str()));
+        eprintln!("note: printer.json is made from the machine file (hardware.json), which differs from what printer.cfg says now ({}): the machine file is what counts \
+                   (`scribbler hw ID config` shows what printer.cfg would need)", keys.join(", "));
     }
     let notes = hw["notes"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(str::to_string)).collect();
     Ok((made, notes))
