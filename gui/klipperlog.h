@@ -1,9 +1,10 @@
 // Klipper's console in the printer's window, as Mainsail's shows it: what Klipper said (echo and
 // "//" lines, RESPOND output, "!!" errors in red) and what it was told, from Moonraker's
-// gcode_store, and a line to give it a command (nvm_klipper_messages_json). A printer without
-// Moonraker (Creality's own LAN protocol only: the stock K1 family) has no store: there Klipper's
-// output comes live from its own socket through our adb (a printer made with adb=), or from its
-// log, and the commands sent from this window are shown here as they go.
+// gcode_store, and a line to give it a command (nvm_klipper_messages_json). Where Moonraker does
+// not answer (Creality's own LAN protocol only: the stock K1 family; or not yet: a slow start)
+// there is no store: there Klipper's output comes live from its own API socket through our adb (a
+// printer made with adb=), or from its log, and the commands sent from this window are shown here
+// as they go. Once Moonraker answers, its store again.
 #pragma once
 #include "widgets.h"
 
@@ -105,11 +106,13 @@ private:
             }
             const QString v = r["via"].toString();
             if (v != via) {
-                // another way, another clock: from its start
+                // another way, another clock: from its start (Klipper's socket and its log, both through
+                // our adb, are this computer's clock: their lines are not given again)
+                if (v == "moonraker" || via == "moonraker")
+                    last = 0;
                 via = v;
-                last = 0;
                 note->setText(v == "moonraker" ? tr("From Moonraker's store of Klipper's console")
-                              : v == "adb" ? tr("Live from Klipper's own socket, through adb (this printer has no Moonraker)")
+                              : v == "adb" ? tr("Live from Klipper's own socket, through adb (Moonraker does not answer)")
                                            : tr("Klipper's log, followed through adb"));
             }
             fromStore = v == "moonraker";

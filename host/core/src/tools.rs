@@ -172,83 +172,70 @@ fn from_moonraker(mk: &Moonraker, s: &mut Seen) -> bool {
     }
 }
 
-// ---- the Klipper link: Klipper's own socket, through our adb, on a printer without Moonraker
+// ---- the Klipper link: Klipper's own API socket, reached through our adb, where Moonraker does not answer
 
-/// What runs on the printer (its own Python, the one Klipper runs on): Klipper's API socket -
-/// its path from klippy's command line, else /tmp/klippy_uds - subscribed to the objects a wait
-/// needs and to Klipper's output; one JSON line for each thing that comes ({"up"}, {"down"},
-/// {"st": changed objects}, {"m": a line Klipper said}); again after every restart of Klipper. A
-/// line every 10 s keeps it from outliving the stream that reads it. (No single quotes: it goes
-/// into the shell between them.)
-const LINK_PY: &str = r#"import socket,json,os,time,sys
-def path():
-    for d in os.listdir("/proc"):
-        try:
-            a=open("/proc/%s/cmdline"%d,"rb").read().split(b"\0")
-        except Exception:
-            continue
-        if any(x.endswith(b"klippy.py") for x in a) and b"-a" in a:
-            return a[a.index(b"-a")+1].decode()
-    return "/tmp/klippy_uds"
-def out(o):
-    sys.stdout.write(json.dumps(o)+"\n")
-    sys.stdout.flush()
-SUB=json.dumps({"id":1,"method":"objects/subscribe","params":{"objects":{"webhooks":None,"print_stats":None,"idle_timeout":None},"response_template":{"st":1}}}).encode()+b"\x03"
-OUT=json.dumps({"id":2,"method":"gcode/subscribe_output","params":{"response_template":{"gc":1}}}).encode()+b"\x03"
-while True:
-    try:
-        s=socket.socket(socket.AF_UNIX)
-        s.connect(path())
-    except Exception as e:
-        out({"down":str(e)})
-        time.sleep(2)
-        continue
-    s.settimeout(2)
-    s.sendall(SUB+OUT)
-    out({"up":1})
-    b=b""
-    state=""
-    beat=time.time()
-    while True:
-        try:
-            d=s.recv(65536)
-            if not d:
-                break
-            b+=d
-        except socket.timeout:
-            pass
-        except Exception:
-            break
-        while b"\x03" in b:
-            one,b=b.split(b"\x03",1)
-            try:
-                r=json.loads(one.decode("utf-8","replace"))
-            except Exception:
-                continue
-            st=None
-            if r.get("id")==1:
-                st=r.get("result",{}).get("status",{})
-            elif "st" in r:
-                st=r.get("params",{}).get("status",{})
-            elif "gc" in r:
-                out({"m":r.get("params",{}).get("response","")})
-            if st is not None:
-                state=st.get("webhooks",{}).get("state",state)
-                out({"st":st})
-        if time.time()-beat>=(2 if state!="ready" else 10):
-            beat=time.time()
-            out({"hb":state})
-            if state!="ready":
-                s.sendall(SUB)
-    out({"down":"closed"})
-    s.close()
-    time.sleep(2)
-"#;
+/// Where printers keep Klipper's API socket, tried after the one klippy's command line names:
+/// OpenCreator's (the Creator 5), Creality's (the K1 family), a printer_data's.
+const KLIPPY_SOCKETS: [&str; 3] = ["/tmp/uds", "/tmp/klippy_uds", "/usr/data/printer_data/comms/klippy.sock"];
 
-/// The same where Python cannot run: Klipper's log, followed.
+/// The API sockets named on klippy's command lines in `out` (one process a line, its arguments
+/// separated by NULs, as /proc/PID/cmdline): "-a PATH", "--api-server PATH", "--api-server=PATH".
+fn sockets_in_cmdlines(out: &[u8]) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in out.split(|b| *b == b'\n') {
+        let args: Vec<String> = line.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).trim().to_string()).collect();
+        if !args.iter().any(|a| a.ends_with("klippy.py") || a.ends_with("/klippy") || a == "klippy") {
+            continue;
+        }
+        for (i, a) in args.iter().enumerate() {
+            let p = if a == "-a" || a == "--api-server" { args.get(i + 1).cloned() } else { a.strip_prefix("--api-server=").map(str::to_string) };
+            if let Some(p) = p.filter(|p| p.starts_with('/') && !found.contains(p)) {
+                found.push(p);
+            }
+        }
+    }
+    found
+}
+
+/// Klipper's API sockets to try on the printer, in order: the running klippy's own, then the
+/// usual places.
+fn klippy_sockets(c: &crate::adb::Connection) -> Vec<String> {
+    let out = c.run("for f in $(grep -l klippy /proc/[0-9]*/cmdline 2>/dev/null); do cat $f 2>/dev/null; echo; done").unwrap_or_default();
+    let mut v = sockets_in_cmdlines(&out);
+    for s in KLIPPY_SOCKETS {
+        if !v.iter().any(|x| x == s) {
+            v.push(s.to_string());
+        }
+    }
+    v
+}
+
+/// Klipper's socket, opened through the adb daemon's localfilesystem: service (as `adb forward
+/// tcp:N localfilesystem:PATH` does): the first of `klippy_sockets` that opens.
+fn open_klippy_socket(c: &crate::adb::Connection) -> Option<crate::adb::AdbStream> {
+    klippy_sockets(c).into_iter().find_map(|p| c.open(&format!("localfilesystem:{p}")).ok())
+}
+
+/// Klipper's API requests (JSON, each ended by 0x03): the objects a look needs, subscribed
+/// (answered as {"st": 1, "params": {"status"}}); its output, subscribed ({"gc": 1, "params": {"response"}}).
+fn api_requests() -> (Vec<u8>, Vec<u8>) {
+    let end = |v: Value| {
+        let mut b = v.to_string().into_bytes();
+        b.push(3);
+        b
+    };
+    (end(json!({"id": 1, "method": "objects/subscribe", "params": {"objects": {"webhooks": null, "print_stats": null, "idle_timeout": null}, "response_template": {"st": 1}}})),
+     end(json!({"id": 2, "method": "gcode/subscribe_output", "params": {"response_template": {"gc": 1}}})))
+}
+
+/// Where printers keep Klipper's log: klippy.log in a printer_data's logs, OpenCreator's printer.log.
+const KLIPPY_LOGS: [&str; 5] = ["/usr/data/printer_data/logs/klippy.log", "/mnt/UDISK/printer_data/logs/klippy.log", "/cxsw/printer_data/logs/klippy.log",
+                                "/home/*/printer_data/logs/klippy.log", "/usr/data/opencreator/klipper/logs/printer.log"];
+
+/// Where Klipper's socket does not open: Klipper's log, followed.
 fn log_follow_cmd() -> String {
-    let dirs = LOG_DIRS.join(" ");
-    format!("for d in {dirs}; do if [ -f \"$d/klippy.log\" ]; then exec tail -n 0 -f \"$d/klippy.log\"; fi; done; echo no-klippy-log; exit 3")
+    let paths = KLIPPY_LOGS.join(" ");
+    format!("for f in {paths}; do if [ -f \"$f\" ]; then exec tail -n 0 -f \"$f\"; fi; done; echo no-klippy-log; exit 3")
 }
 
 /// How long a link lives without being asked.
@@ -266,7 +253,7 @@ struct LinkState {
     status: Value,
     messages: std::collections::VecDeque<Value>,
     last_time: f64,
-    /// "adb" (Klipper's socket) or "log" (klippy.log followed)
+    /// "adb" (Klipper's socket) or "log" (Klipper's log followed)
     way: &'static str,
 }
 
@@ -298,7 +285,7 @@ impl LinkState {
         }
     }
 
-    /// One line of the program on the printer.
+    /// One line of the link: of Klipper's log where it is followed, else an event (`event`) as JSON.
     fn take(&mut self, line: &str) {
         if self.way == "log" {
             if !line.is_empty() && !line.starts_with("Stats ") && !line.contains("] Stats ") {
@@ -306,7 +293,28 @@ impl LinkState {
             }
             return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+        if let Ok(v) = serde_json::from_str::<Value>(line) {
+            self.event(&v);
+        }
+    }
+
+    /// One message of Klipper's API socket: its subscribed objects (the subscription's answer, or
+    /// a change), or a line of its output.
+    fn api(&mut self, r: &Value) {
+        if r.get("gc").is_some() {
+            if let Some(m) = r["params"]["response"].as_str() {
+                self.event(&json!({"m": m}));
+            }
+        } else if r["id"] == 1 && r["result"]["status"].is_object() {
+            self.event(&json!({"st": r["result"]["status"]}));
+        } else if r.get("st").is_some() && r["params"]["status"].is_object() {
+            self.event(&json!({"st": r["params"]["status"]}));
+        }
+    }
+
+    /// What happened: {"up"} (the socket connected), {"down": why} (closed, or not there),
+    /// {"st": changed objects}, {"m": a line Klipper said}.
+    fn event(&mut self, v: &Value) {
         // (known once Klipper's state has come, or that its socket is not there)
         self.started |= v.get("up").is_none();
         if v.get("up").is_some() {
@@ -334,79 +342,145 @@ impl LinkState {
     }
 }
 
-/// Runs the program on the printer while the link is asked for, again after a printer restart.
-fn link_run(id: String, link: std::sync::Arc<Link>) {
-    use std::io::Read;
-    let mut way: &'static str = "adb";
-    let mut tries_without_python = 0;
-    loop {
-        if link.gone.load(std::sync::atomic::Ordering::SeqCst) || link.asked.lock().unwrap().elapsed() > LINK_IDLE {
-            break;
-        }
-        let stream = Machine::open(&id).ok().filter(|m| m.running()).and_then(|m| crate::adb::Connection::to(&m).ok()).and_then(|c| {
-            let cmd = if way == "adb" {
-                format!("for p in python3 /usr/share/klippy-env/bin/python python; do if command -v $p >/dev/null 2>&1; then exec $p -u -c '{LINK_PY}'; fi; done; echo no-python; exit 127")
-            } else {
-                log_follow_cmd()
-            };
-            match c.open(&format!("shell:{cmd}")) {
-                Ok(s) => Some((c, s)),
-                Err(_) => {
-                    c.close();
-                    None
-                }
+/// Whether the link is still wanted.
+fn link_asked(link: &Link) -> bool {
+    !link.gone.load(std::sync::atomic::Ordering::SeqCst) && link.asked.lock().unwrap().elapsed() <= LINK_IDLE
+}
+
+/// How long Klipper's socket may not open before its log is followed instead.
+const LOG_AFTER: Duration = Duration::from_secs(20);
+/// How often the socket is tried again while the log is followed.
+const SOCKET_AGAIN: Duration = Duration::from_secs(15);
+
+/// One connection to Klipper's API socket, until it closes (Klipper restarts) or the link is
+/// no longer asked for.
+fn api_session(link: &Link, mut s: crate::adb::AdbStream) {
+    use std::io::{Read, Write};
+    let (sub, out) = api_requests();
+    if s.write_all(&sub).and_then(|_| s.write_all(&out)).is_err() {
+        return;
+    }
+    {
+        let mut st = link.state.lock().unwrap();
+        st.way = "adb";
+        st.event(&json!({"up": 1}));
+    }
+    let mut pending: Vec<u8> = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut beat = Instant::now();
+    while link_asked(link) {
+        // until Klipper is ready, its objects are asked for again (print_stats comes with ready)
+        let ready = link.state.lock().unwrap().status["webhooks"]["state"] == "ready";
+        if !ready && beat.elapsed() >= Duration::from_secs(2) {
+            beat = Instant::now();
+            if s.write_all(&sub).is_err() {
+                break;
             }
-        });
-        let Some((conn, mut s)) = stream else {
+        }
+        if s.pending() == 0 {
+            if s.closed() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let n = match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        pending.extend_from_slice(&buf[..n]);
+        while let Some(i) = pending.iter().position(|b| *b == 3) {
+            let one: Vec<u8> = pending.drain(..=i).collect();
+            if let Ok(r) = serde_json::from_slice::<Value>(&one[..one.len() - 1]) {
+                link.state.lock().unwrap().api(&r);
+            }
+        }
+    }
+    // (dropping the stream closes Klipper's end of it)
+    drop(s);
+    link.state.lock().unwrap().event(&json!({"down": "closed"}));
+}
+
+/// Klipper's log followed (where its socket does not open), until the socket opens - tried every
+/// `SOCKET_AGAIN` - or the log ends. Returns the socket when it opened. Says once that no log
+/// was found (`said`); quietly after.
+fn follow_log(link: &Link, c: &crate::adb::Connection, said: &mut bool) -> Option<crate::adb::AdbStream> {
+    use std::io::Read;
+    let mut s = c.open(&format!("shell:{}", log_follow_cmd())).ok()?;
+    let mut pending = String::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut tried = Instant::now();
+    let mut following = false;
+    while link_asked(link) {
+        if tried.elapsed() >= SOCKET_AGAIN {
+            tried = Instant::now();
+            if let Some(k) = open_klippy_socket(c) {
+                return Some(k);
+            }
+        }
+        if s.pending() == 0 {
+            if s.closed() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let n = match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        pending.push_str(&String::from_utf8_lossy(&buf[..n]).replace('\r', ""));
+        while let Some(i) = pending.find('\n') {
+            let line: String = pending.drain(..=i).collect();
+            let line = line.trim_end();
+            let mut st = link.state.lock().unwrap();
+            if line == "no-klippy-log" {
+                if !*said {
+                    *said = true;
+                    st.say("note", &format!("// (Klipper's socket does not open and its log is not there: {}; looked for again quietly)", KLIPPY_LOGS.join(", ")));
+                }
+                continue;
+            }
+            if !following {
+                following = true;
+                *said = false;
+                st.way = "log";
+                st.say("note", "// (Klipper's socket does not open: Klipper's log, followed)");
+            }
+            st.take(line);
+        }
+    }
+    None
+}
+
+/// Runs the link while it is asked for: Klipper's API socket through our adb, again after Klipper
+/// or the printer restarts; where the socket does not open for a while (`LOG_AFTER`), Klipper's
+/// log followed, the socket tried again now and then.
+fn link_run(id: String, link: std::sync::Arc<Link>) {
+    let mut no_socket_since = Instant::now();
+    let mut said = false;
+    while link_asked(&link) {
+        let Some(conn) = Machine::open(&id).ok().filter(|m| m.running()).and_then(|m| crate::adb::Connection::to(&m).ok()) else {
             std::thread::sleep(Duration::from_secs(3));
             continue;
         };
-        link.state.lock().unwrap().way = way;
-        let mut pending = String::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut said_anything = false;
-        loop {
-            if link.gone.load(std::sync::atomic::Ordering::SeqCst) || link.asked.lock().unwrap().elapsed() > LINK_IDLE {
-                break;
-            }
-            if s.pending() == 0 {
-                if s.closed() {
-                    break;
+        let mut socket = open_klippy_socket(&conn);
+        if socket.is_none() {
+            // (known now: Klipper's socket is not there, yet)
+            link.state.lock().unwrap().event(&json!({"down": "no socket"}));
+            if no_socket_since.elapsed() >= LOG_AFTER {
+                socket = follow_log(&link, &conn, &mut said);
+                if socket.is_none() && said {
+                    // (no log either: asked again seldom)
+                    std::thread::sleep(Duration::from_secs(8));
                 }
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
-            let n = match s.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            pending.push_str(&String::from_utf8_lossy(&buf[..n]).replace('\r', ""));
-            while let Some(i) = pending.find('\n') {
-                let line: String = pending.drain(..=i).collect();
-                let line = line.trim_end();
-                if line == "no-python" {
-                    tries_without_python += 1;
-                    continue;
-                }
-                said_anything = true;
-                link.state.lock().unwrap().take(line);
             }
         }
-        // (closing the stream ends the program on the printer)
-        drop(s);
+        if let Some(s) = socket {
+            api_session(&link, s);
+            no_socket_since = Instant::now();
+        }
         conn.close();
-        {
-            let mut st = link.state.lock().unwrap();
-            st.up = false;
-            st.started = false;
-            st.status = Value::Null;
-        }
-        if !said_anything && tries_without_python > 0 && way == "adb" {
-            way = "log";
-            let mut st = link.state.lock().unwrap();
-            st.way = "log";
-            st.say("note", "// (no Python on the printer: Klipper's log, followed)");
-        }
         std::thread::sleep(Duration::from_secs(2));
     }
     link.gone.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -425,7 +499,7 @@ fn link(m: &Machine) -> Option<std::sync::Arc<Link>> {
     {
         let mut st = l.state.lock().unwrap();
         st.way = "adb";
-        st.say("note", "// Klipper's output through our adb (this printer has no Moonraker), from now on");
+        st.say("note", "// Klipper's output from its own socket through our adb (Moonraker does not answer), from now on");
     }
     all.insert(m.id.clone(), l.clone());
     let (id, run) = (m.id.clone(), l.clone());
@@ -647,14 +721,24 @@ pub fn wait_with(look: &mut dyn FnMut() -> Result<Seen>, w: Waiting, on_change: 
 pub fn follow_messages(id: &str, since: f64, fetch: &dyn Fn(&Machine, f64) -> Result<Value>, out: &mut dyn FnMut(&Value), stop: &dyn Fn() -> bool) -> Result<()> {
     let mut last = since;
     let mut missing = 0;
+    let mut via: Option<String> = None;
     while !stop() {
         let m = Machine::open(id)?;
         if !m.running() {
             return Ok(());
         }
         match fetch(&m, last) {
-            Ok(v) => {
+            Ok(mut v) => {
                 missing = 0;
+                // another way (Moonraker come up after a slow start, or gone): another clock, from its start
+                // (our adb's two, Klipper's socket and its log, are this computer's clock: one way here)
+                let now = if v["via"] == "moonraker" { "moonraker" } else { "adb" }.to_string();
+                if via.as_ref().is_some_and(|w| *w != now) {
+                    last = 0.0;
+                    v = fetch(&m, last)?;
+                    out(&json!({"type": "note", "message": format!("// (Klipper's messages now come {})", if now == "moonraker" { "from Moonraker" } else { "through our adb" })}));
+                }
+                via = Some(now);
                 for msg in v["messages"].as_array().into_iter().flatten() {
                     out(msg);
                     last = last.max(msg["time"].as_f64().unwrap_or(last));
@@ -675,8 +759,9 @@ pub fn follow_messages(id: &str, since: f64, fetch: &dyn Fn(&Machine, f64) -> Re
 
 // ---- logs
 
-/// The printer's own log files, where its printer_data keeps them.
-const LOG_DIRS: [&str; 4] = ["/usr/data/printer_data/logs", "/mnt/UDISK/printer_data/logs", "/cxsw/printer_data/logs", "/home/*/printer_data/logs"];
+/// The printer's own log files, where its printer_data keeps them (OpenCreator: its own folder,
+/// Klipper's log there named printer.log: `KLIPPY_LOGS`).
+const LOG_DIRS: [&str; 5] = ["/usr/data/printer_data/logs", "/mnt/UDISK/printer_data/logs", "/cxsw/printer_data/logs", "/home/*/printer_data/logs", "/usr/data/opencreator/klipper/logs"];
 
 /// A file of Moonraker's file manager ("logs/klippy.log"), whole.
 fn moonraker_file(m: &Machine, path: &str) -> Result<Vec<u8>> {
@@ -696,9 +781,14 @@ fn printer_log(m: &Machine, name: &str, running: bool) -> Result<(Vec<u8>, &'sta
             }
         }
         if let Ok(c) = crate::adb::Connection::to(m) {
-            let dirs = LOG_DIRS.join(" ");
+            let mut files: Vec<String> = LOG_DIRS.iter().map(|d| format!("{d}/{name}")).collect();
+            if name == "klippy.log" {
+                let more: Vec<String> = KLIPPY_LOGS.iter().map(|f| f.to_string()).filter(|f| !files.contains(f)).collect();
+                files.extend(more);
+            }
+            let files = files.join(" ");
             let mut data = Vec::new();
-            let status = c.exec(&format!("for d in {dirs}; do if [ -f \"$d/{name}\" ]; then cat \"$d/{name}\"; exit 0; fi; done; exit 3"), &mut |err, b| {
+            let status = c.exec(&format!("for f in {files}; do if [ -f \"$f\" ]; then cat \"$f\"; exit 0; fi; done; exit 3"), &mut |err, b| {
                 if !err {
                     data.extend_from_slice(b);
                 }
@@ -1020,6 +1110,39 @@ mod tests {
         log.take("[ERROR] Transition to shutdown state: MCU 'mcu' shutdown");
         assert_eq!(log.messages.len(), 1);
         assert_eq!(log.messages[0]["type"], "log");
+    }
+
+    #[test]
+    fn klippy_api_messages() {
+        let mut st = LinkState { way: "adb", ..LinkState::default() };
+        st.event(&json!({"up": 1}));
+        st.api(&json!({"id": 1, "result": {"eventtime": 1.0, "status": {"webhooks": {"state": "startup"}}}}));
+        st.api(&json!({"st": 1, "params": {"eventtime": 2.0, "status": {"webhooks": {"state": "ready"}, "print_stats": {"state": "standby"}}}}));
+        st.api(&json!({"gc": 1, "params": {"response": "// Klipper state: Ready"}}));
+        st.api(&json!({"id": 2, "result": {}}));
+        st.api(&json!({"id": 1, "error": {"error": "not ready"}}));
+        assert!(st.started && st.up);
+        assert_eq!(st.status["webhooks"]["state"], "ready");
+        assert_eq!(st.status["print_stats"]["state"], "standby");
+        assert_eq!(st.messages.len(), 1);
+        assert_eq!(st.messages[0]["message"], "// Klipper state: Ready");
+        // a "down" while the log is followed is not a line of the log
+        let mut log = LinkState { way: "log", ..LinkState::default() };
+        log.event(&json!({"down": "no socket"}));
+        assert!(log.started && log.messages.is_empty());
+    }
+
+    #[test]
+    fn klippy_socket_from_its_command_line() {
+        // OpenCreator's (the Creator 5), Creality's, a printer_data's, and processes that are not klippy
+        let out = b"/usr/data/python-hf/bin/python3\0/usr/data/opencreator/klipper/klippy/klippy.py\0/usr/data/opencreator/klipper/config/printer.cfg\0-l\0/tmp/x.log\0-a\0/tmp/uds\0\n\
+                    /usr/share/klippy-env/bin/python\0/usr/share/klipper/klippy/klippy.py\0/usr/data/printer_data/config/printer.cfg\0--api-server=/tmp/klippy_uds\0\n\
+                    python\0-m\0klippy\0cfg\0--api-server\0/home/pi/printer_data/comms/klippy.sock\0\n\
+                    /bin/sh\0-c\0tail -a /tmp/other\0\n\
+                    /usr/bin/python3\0klippy.py\0-a\0relative.sock\0\n";
+        assert_eq!(sockets_in_cmdlines(out), vec!["/tmp/uds", "/tmp/klippy_uds", "/home/pi/printer_data/comms/klippy.sock"]);
+        assert!(sockets_in_cmdlines(b"").is_empty());
+        assert!(log_follow_cmd().contains("/usr/data/opencreator/klipper/logs/printer.log"));
     }
 
     #[test]
