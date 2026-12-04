@@ -8988,9 +8988,48 @@ during the first steps, 7-13 later; **kept, switched off, for the resume - delet
   one-time passcode appears in Klipper's messages every few seconds) - the printer's own service
   on the user-mode network, nothing of ours.
 
-**Next (on resume)**: (1) start gold-proof-sv08 again, BED_MESH_CALIBRATE (if it times out again on
-a quiet host: report, and try once with a fixed slow-down by hand, said so), the print, delete it;
-add sv08-stock to SHIPPED, cargo test. (2) The KE: its first-start pages (272 x 480 window; the old
+**Obico off in sv08-stock (the owner: "yes, turn off obico in the golden"; 2026-12-04).** Sovol's
+image starts moonraker-obico.service (systemd, enabled through its link in
+multi-user.target.wants; User=sovol, Restart=always), which asks app.obico.io for a pairing code
+every few seconds and puts it into Klipper's messages and the knob LCD's Setup > Link Obico menu.
+Looked at before switching it off: moonraker.conf has `#[include moonraker-obico-update.cfg]`
+commented out already (no update_manager entry is active, so nothing in Moonraker errors or puts
+it back); printer.cfg includes moonraker_obico_macros.cfg (gcode macros only - kept as shipped,
+the LCD menu then offers "Install Obico", harmless); moonraker.asvc lists it among the services
+Moonraker may manage (only a permission list, kept); nothing else on the image re-enables it
+(no cron, no script in patch/ or /boot/scripts names it). So the recipe does what an owner would,
+`systemctl disable --now moonraker-obico.service`, and checks `is-enabled` disabled and
+`is-active` inactive: no file is edited (only the wants link goes; `systemctl enable --now
+moonraker-obico` brings it back), so there was no file to back up. Two more checks follow it:
+no moonraker_obico process (`pgrep -af 'moonraker_obico[.]app'` - a plain pattern matches the
+shell running pgrep) and Moonraker's /server/info "warnings": []. Everything else as Sovol ships
+it, including its cron line that asks ifconfig.me for the public address every minute.
+- recipe.rs SHIPPED now has sv08-stock.json; `cargo test` (HEAD plus these two files, in a private
+  tree and target): all passed, shipped_recipes_are_valid included.
+- **SEEN: `golden make sv08-stock --replace` 3m 51s** (installed scribbler as above, the recipe
+  from `<work>/recipes/`, CPUs 0-7; start to Klipper ready 2m 42s; the obico steps 2 s). The
+  snapshot sv08-stock was replaced. No speed-ups.
+- **SEEN, proof** (printer gold-proof-sv08 from=sv08-stock, no speed-ups, nothing heated; deleted
+  afterwards): Klipper ready about 50 s after the start; no obico process, service disabled and
+  inactive; Moonraker: failed_components [], warnings [], and nothing with warn/error/obico in
+  moonraker.log since its start; Klipper's messages have no OBICO lines; `ss -tnp state
+  established` sampled 12 times over 60 s: only Moonraker's connections from this computer
+  (10.0.2.2), nothing outward, no obico process (app.obico.io did not resolve on the printer at
+  that moment, so its addresses could not be matched as well); G28 homed xyz.
+- **Odd:** that G28 took 478 s of wall time (the golden make's took 89 s): the board's emulator
+  was read as busy ("slow_for": "printer's computer busy", slow 20) and the printer's clock was
+  at 121 s after about 14 min; host load 6-8, a launcher view window open on it. Not looked into.
+- **How it was shown:** the owner's launcher was not running (no launcher.lock), and
+  `scribbler-gui --show ID` with no launcher open switched the printer off about 10 s into its
+  boot, twice, with nothing in launch.log. Shown instead with a private copy of the GUI,
+  `--view ID`, PID kept and closed afterwards (agent-rules' second way). Golden make's own
+  `--show` request is skipped when no launcher runs.
+- The probed mesh and the print were not run again (the brief for this step asked for ready, no
+  obico, no connections, no new Moonraker warnings and G28); they stay as "Next" below.
+
+**Next (on resume)**: (1) a printer from the new sv08-stock: BED_MESH_CALIBRATE (if it times out
+again on a quiet host: report, and try once with a fixed slow-down by hand, said so), the print
+with fast heating, delete it. (2) The KE: its first-start pages (272 x 480 window; the old
 tap list in ~/scribbler-work/src/ingenic-adb/scripts/ke-firststart.sh joined an open network - now
 the password "scribbler" must be typed on its keyboard: six keys a row, q w e r t y / u i o p a s /
 d f g h j k / l z x c v b at x 23 68 113 158 203 248, rows y 227 272 318 364; Ok/tick at (243,454);
