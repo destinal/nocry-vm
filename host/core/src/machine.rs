@@ -1875,6 +1875,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             if let Some(adbd) = &dev.adb {
                 crate::flashforge::add_adb(&dir.join("disk.img"), adbd, say)?;
             }
+            if m["network"] == "wifi" {
+                // its Wi-Fi module joins the open network by itself (adb comes over it; nothing secret written)
+                crate::flashforge::join_wifi(&dir.join("disk.img"), say)?;
+            }
             let mut meta = json!({"name": name, "model": model_id, "created": now(), "firmware": made,
                                   "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
             if dev.adb.is_some() {

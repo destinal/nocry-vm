@@ -386,6 +386,40 @@ pub fn add_adb(image: &Path, adbd: &Path, say: &dyn Fn(&str)) -> Result<()> {
     Ok(())
 }
 
+/// Where the Wi-Fi networks a printer joins are kept on usershare (/usr/prog/wifi on the
+/// printer): OpenCreator's firmwareExe starts wpa_supplicant with it - only once it names a
+/// network - and the screen's Network tab saves the networks joined there.
+pub const WIFI_CONF: &str = "/wifi/wpa_supplicant.conf";
+/// The emulated network a new printer joins by itself: the open one, so that nothing secret is
+/// written into the image ("scribbler", with its password, is joined from the screen).
+pub const WIFI_SSID: &str = "scribbler-open";
+
+/// A new printer's Wi-Fi: joins `WIFI_SSID` from its first start, as one that was on Wi-Fi with
+/// FlashForge's firmware before OpenCreator came (its screen then lists the networks and joins
+/// others). A configuration that is there already (the image's own) is left as it is.
+pub fn join_wifi(image: &Path, say: &dyn Fn(&str)) -> Result<()> {
+    let fs = disk::Fs::open(image, "usershare").ok_or_else(|| anyhow!("the eMMC has no usershare partition for the Wi-Fi settings"))?;
+    if fs.list("/").is_empty() {
+        bail!("Wi-Fi: usershare of this eMMC has no file system (FlashForge's firmware is not on it)");
+    }
+    if String::from_utf8_lossy(&fs.read(WIFI_CONF)).contains("network=") {
+        say("Wi-Fi: the image's own networks (usershare /wifi/wpa_supplicant.conf) kept");
+        return Ok(());
+    }
+    let text = format!("ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\n\nnetwork={{\n\tssid=\"{WIFI_SSID}\"\n\tkey_mgmt=NONE\n}}\n");
+    let tmp = std::env::temp_dir().join(format!("scribbler-c5-wifi-{}", std::process::id()));
+    std::fs::write(&tmp, &text)?;
+    let r = fs.mkdirs("/wifi").and_then(|_| fs.write(WIFI_CONF, &tmp));
+    let _ = std::fs::remove_file(&tmp);
+    r?;
+    fs.script(&[format!("sif {WIFI_CONF} mode 0100600"), format!("sif {WIFI_CONF} uid 0"), format!("sif {WIFI_CONF} gid 0")])?;
+    if fs.read(WIFI_CONF) != text.as_bytes() {
+        bail!("could not put the Wi-Fi settings on the printer");
+    }
+    say(&format!("Wi-Fi: joins \"{WIFI_SSID}\" from its first start (usershare /wifi/wpa_supplicant.conf); \"scribbler\" with its password from the screen"));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

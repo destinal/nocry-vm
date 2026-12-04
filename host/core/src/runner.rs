@@ -1377,6 +1377,15 @@ mod tests {
         assert!(l.ends_with("-netdev user,id=net0,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,\
                              hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:5560-:5555 -device usb-net,bus=usb-bus.0,port=1.7,netdev=net0"), "{l}");
         assert!(!l.contains("-nic"));
+        // ... and on its own Wi-Fi (the models' default): the RTL8821CU module on the second controller's one port,
+        // the same forwards and adb on its network, no USB Ethernet adapter
+        let settings = json!({"network": "wifi", "adb": true});
+        let (_, args) = board_args(&c5, &BoardStart { name: "C5", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                      net_port: Some(8405), net_more: &[], adb_port: Some(5560), chips: &chips, unwired: &[] }, &mut ends);
+        let l = line(&args);
+        assert!(l.ends_with("-netdev user,id=net0,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,\
+                             hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:5560-:5555 -device rtl8821cu,bus=usb-bus.1,port=1,netdev=net0"), "{l}");
+        assert!(!l.contains("usb-net") && !l.contains("-nic"), "{l}");
     }
 
     #[test]
