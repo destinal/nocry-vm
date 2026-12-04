@@ -10122,3 +10122,69 @@ the open-lid geometry is a guess; a real-card listening test of the samples; a m
 slower than real time is stretched by repeating 20 ms blocks (audible warble) - an emulator that
 keeps up plays it clean; the DMA mode (cmd_pwm_audio) not modelled. The eBoard "exit 0" seen twice
 here is the launcher's false "off" (another job).
+
+## The Creator 5's accelerometer: the N32G455's SPI and the eBoard's LIS2DW12 (2026-12-04)
+
+OpenCreator's `printer.vibration.cfg` has `[lis2dw]` on the eBoard (cs_pin eboard:PA4, spi_bus
+spi1 = PA5 SCK / PA6 MISO / PA7 MOSI, 4 MHz, mode 3 from Kalico's lis2dw.py, axes_map -x, z, y:
+the chip's y points up), used by [resonance_tester] for both axes, [stepper_resonance_tester] and
+the VFA macros. Kalico's firmware (sensor_lis2dw.c) asks FIFO_SAMPLES and, with eight or more
+queued, reads eight measurements in ONE 49-byte transfer from 0x28 (the newer sensor_bulk stream;
+the Hi's older firmware read one at a time).
+
+- **n32g4xx.c "SPI"**: SPI1-3 of the N32G455 as a master (Nations' UM chapter 21; F1 layout):
+  CTRL1/CTRL2 kept, STS (TE always, never BUSY, RNE, OVER - lost frame, cleared by DAT then STS),
+  DAT exchanged at once with the board's `spi_bus_byte` (buses 1-3, as at32.c), 16-bit frames as
+  two bytes, CRCPOLY 7 / I2SPREDIV 2 at reset. Not modelled: LSB-first, CRC, interrupts, DMA,
+  slave mode; the N32G430's SPI (nothing on it).
+- **printer_boards.c LIS2DW12**: with the queue on, a counting-up read goes back from 0x2D to
+  0x28 (ST DS11811 5.3), and a measurement now leaves the queue with its LAST byte (0x2D), as on
+  the chip - so the read of 0x28 made ready after a transfer's last byte takes nothing; CS high
+  forgets a half-read one. The Hi's 7-byte reads behave as before. `AccelDesc.hz`: a description
+  may give an accelerometer's resonances ("hz": [X, Y]); without it the usual 52/43.
+- **cfg.rs**: an `[lis2dw]` on a hardware `spi_bus` (no software pins) is described with "bus"
+  (the U1's spi_reuse case unchanged); with `[creator5_toolchanger]` it gets "hz": [50, 40] and
+  a guess line (not measured on a real printer). Test `the_creator5s_accelerometer_on_the_eboards_spi1`.
+- **tools/n32-vectors/n32g455-spi.json** (8 cases, gen_vectors.py `spi_g455()`): reset values,
+  control kept, off sends nothing, nothing selected answers 0xff, overrun, WHO_AM_I over SPI1
+  with PA4, a 16-bit frame, the FIFO's roll-back (12 bytes take two measurements).
+- docs/creator5-provenance.md: V26-V28, [ST-LIS], and a section "the eBoard's accelerometer".
+
+**SEEN** (private arm emulator built from the shared tree by SCRIBBLER_QEMU, the installed mipsel;
+my CLI; CPUs 16-19; host load 15-29; NO speed-ups - nothing heated, no mesh; camera detached,
+because the CLI's identity=flashforge camera needs a mipsel the installed one is not):
+- Creator 5 Pro `c5accel`, made by `create c5accel flashforge-creator5-pro
+  pr1/c5pub/img/c5-emmc-oc-installed.img chips=pr1/ocfw adb=on`; deleted afterwards. Klipper ready;
+  ACCELEROMETER_QUERY at rest: (19.1, 38.3, **9839.3**) mm/s^2 - 1.003 g on Z (the chip's y, by
+  axes_map). klippy.log: LIS2DW_dev_id 44 at each start.
+- G28, then **SHAPER_CALIBRATE AXIS=X: recommended mzv 51.4 Hz** (zv 50.4); **AXIS=Y: mzv 39.6
+  Hz** (zv 40.2) - against the simulated 50/40. No overflow message in klippy.log or the
+  console. Each took 8-9 min wall (15-133 Hz, time slowed while measuring).
+- **VFA_MOTORS AXIS=X SAVE=0** ran (T0 taken from its dock, 130/130): "stepper_x vibrates most at
+  17.7, 36.1, 55.3, 112.8 mm/s motor", per-harmonic corrections at each speed, "current loop delay
+  75 us (kept ...)". **STEPPER_RESONANCE_FACTORY_CALIBRATE AXIS=X** started its coarse sweep
+  ("20-300 mm/s (37 speeds)", td1/td2/td4 read at 20.0 ... 27.0 mm/s, about one speed a minute
+  here) - stopped by me after five speeds, NOT run to its end.
+- Regression: Hi `hiaccel` from golden hi-cfs-stock: ACCELEROMETER_QUERY CHIP=x 9820, CHIP=y 9839
+  mm/s^2 on Z; G28; SHAPER_CALIBRATE AXIS=X mzv 52.2 Hz (sim 52), no overflow. K1C `k1caccel` from
+  golden k1c-simpleaf (Kalico, ADXL345 on the nozzle chip): ACCELEROMETER_QUERY z 9549; G28;
+  SHAPER_CALIBRATE AXIS=X mzv 53.6 Hz (zv 52.2) - as before. Both deleted.
+
+Checks: n32-vectors 46/46 (38 + 8 new); PRINTER_BOARDS_TEST 79/79; cargo test green (core 218);
+`cargo check --target x86_64-pc-windows-gnu` clean; describe-all byte-identical to host/target's
+CLI (24 files, the Hi's included). chip-check basics on the four C5 chips (desc from my describer
+of pr1/occfg, ocfw): mainboard and heaterBoard PASS, eBoard and levelBoard FAIL (is_shutdown when
+run alone; the eBoard's: "Rescheduled timer in the past") - identical with the installed emulator,
+so not from this change (earlier sections had PASS on all four: a different description? not
+chased). Nothing installed into vm/build.
+
+**Left**
+- STEPPER_RESONANCE_FACTORY_CALIBRATE / AUTO_CALIBRATE to their end (long: ~1 speed a minute on
+  a loaded host), VFA_MOTORS for Y and with SAVE, the GRAPH variants.
+- The 50/40 Hz and the damping are guesses; a real Creator 5's SHAPER_CALIBRATE result would
+  replace them (cfg.rs, the [creator5_toolchanger] branch of the accelerometers).
+- FlashForge's own eBoard firmware with the stock printer.cfg (its [adxl345] is commented out;
+  what the stock line uses for its accelerometer was not looked at).
+
+Commits: d0226f3 (LIS2DW roll-back, "hz"), 368f50a (N32G455 SPI + vectors), e7a6611 (describer),
+b58ba13 (provenance), and this section.
