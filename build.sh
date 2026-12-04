@@ -34,10 +34,15 @@ fi
 if ! grep -q CONFIG_KE_MAINBOARD hw/arm/meson.build; then
     for p in "$HERE"/patches/*.patch; do git apply "$p"; done
 fi
-# a tree patched before the X2600 machine came: its file joins the X2000 family's line of the patch
+# a tree patched before the Creator 5 came: its files join their lines of the patch (the X2600
+# machine the X2000 family's, the Nations chips the controller chips')
 if ! grep -q "'x2600.c'" hw/mips/meson.build; then
     sed "s/files('x2000.c', /files('x2000.c', 'x2600.c', /" hw/mips/meson.build > hw/mips/meson.build.new
     mv hw/mips/meson.build.new hw/mips/meson.build
+fi
+if ! grep -q "'n32g4xx.c'" hw/arm/meson.build; then
+    sed "s/files('gd32f303.c', 'gd32h737.c', /files('gd32f303.c', 'gd32h737.c', 'n32g4xx.c', /" hw/arm/meson.build > hw/arm/meson.build.new
+    mv hw/arm/meson.build.new hw/arm/meson.build
 fi
 # our own files: linked, so that edits in this repository are what gets built
 "$HERE/tools/link-qemu-tree.sh" "$WORK/qemu" "$HERE"
