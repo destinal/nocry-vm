@@ -1169,9 +1169,16 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     }
     // ... and the hub in front of its port: the emulator's default is the board's high-speed one; the
     // setting usb_hub=usb1 puts a full-speed hub there instead (said only then: an older emulator knows no such option)
-    if let Some(kind) = board.usb_hub().and(m.meta["settings"]["usb_hub"].as_str()).filter(|k| Some(*k) != board.usb_hub()) {
+    // (composite: EXPERIMENTAL usb_composite - one bulk-only device on the root port in place of the hub, camera and sticks)
+    let composite = crate::composite::start(m, &board, &|l| eprintln!("{l}"))?;
+    if let Some(kind) = board.usb_hub().and(m.meta["settings"]["usb_hub"].as_str()).filter(|k| Some(*k) != board.usb_hub() && composite.is_none()) {
         machine += &format!(",usb-hub={kind}");
         args[1] = machine.clone().into();
+    }
+    if let Some((option, device)) = &composite {
+        machine += &format!(",{option}");
+        args[1] = machine.clone().into();
+        args.extend(device.iter().map(OsString::from));
     }
     args.extend(usb_sticks.into_iter().map(OsString::from));
     // ... and this computer's own USB devices that the user said to keep plugged in (`usbhost`)
@@ -1293,6 +1300,9 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     args.extend(crate::attach::start_args(m, &m.board()?, run, ends, &|l| eprintln!("{l}")));
     crate::webcam::serve(m, ends);      // the cameras' socket (webcam.rs): pictures only while one is read
     args.extend(crate::webcam::start_args(m, ends, &|l| eprintln!("{l}")));
+    if composite.is_some() {
+        crate::composite::check_bus(&m.board()?, &args)?;
+    }
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;
     cmd.args(args);

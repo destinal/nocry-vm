@@ -202,7 +202,7 @@ fn name_ok(name: &str) -> bool {
 }
 
 /// The camera's device in the board's emulator, as `-device` / device_add takes it.
-fn device(m: &Machine, cam: &Value, index: usize) -> Result<Value> {
+pub(crate) fn device(m: &Machine, cam: &Value, index: usize) -> Result<Value> {
     let board = m.board()?;
     let Some(bus) = board.usb_stick() else { bail!("this printer's board ({}) has no USB socket in the emulator", board.name()) };
     let s = settings(m, cam);
@@ -220,11 +220,20 @@ fn device(m: &Machine, cam: &Value, index: usize) -> Result<Value> {
 /// What a start gives the board's emulator: a socket to the run process and a device for each camera.
 pub fn start_args(m: &Machine, ends: &mut Endpoints, say: &dyn Fn(&str)) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::new();
+    // (composite: EXPERIMENTAL usb_composite - the first camera is a function of that device, which composite.rs adds)
+    let composite = crate::composite::on(m);
     for (i, cam) in stored(m).iter().enumerate() {
+        if composite && i > 0 {
+            say(&format!("the camera {} is not plugged in at this start: usb_composite is on, and the composite device has one camera", text(cam, "name")));
+            continue;
+        }
         match device(m, cam, i) {
             Ok(d) => {
                 args.push("-chardev".into());
                 args.push(ends.get(END).qemu_chardev(text(&d, "chardev"), 500).into());
+                if composite {
+                    continue;
+                }
                 let mut line = "scribbler-uvc".to_string();
                 for (k, v) in d.as_object().into_iter().flatten().filter(|(k, _)| *k != "driver") {
                     let v = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
@@ -246,6 +255,10 @@ fn pad(m: &Machine) -> Result<Endpoint> {
 /// Into the running printer: the socket to the run process, then the camera (its kernel sees it plugged in).
 fn plug_now(m: &Machine, cam: &Value, index: usize) -> Result<()> {
     let pad = pad(m)?;
+    if crate::composite::running_with(m) {
+        // (composite: EXPERIMENTAL usb_composite)
+        bail!("usb_composite is on: the camera is a function of the composite device, made at the start - stop the printer, change the camera, start it");
+    }
     let d = device(m, cam, index)?;
     let chardev = text(&d, "chardev").to_string();
     let addr = match m.endpoints().find(END) {
@@ -278,6 +291,10 @@ fn plugged(m: &Machine, name: &str) -> bool {
 
 fn unplug_now(m: &Machine, name: &str) -> Result<()> {
     let pad = pad(m)?;
+    if crate::composite::running_with(m) {
+        // (composite: EXPERIMENTAL usb_composite)
+        bail!("usb_composite is on: the camera is a function of the composite device, made at the start - stop the printer, change the camera, start it");
+    }
     if plugged(m, name) {
         ask(&pad, "device_del", json!({"id": name}))?;
         let mut gone = false;

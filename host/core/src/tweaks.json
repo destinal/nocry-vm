@@ -75,6 +75,21 @@
       "after": "next-start",
       "create": true,
       "speedup": true
+    },
+    {
+      "id": "usb_composite",
+      "label": "EXPERIMENTAL: camera and USB socket as one device (no hub)",
+      "description": "The board's camera and its USB socket become ONE USB device on the controller's root port, with bulk endpoints only, in place of the board's USB 2.0 hub with the camera and the sticks behind it. The hub's status endpoint keeps Linux's DWC2 driver taking a start-of-frame interrupt every 125 us; without the hub it stays off: with the camera streaming, about 90 USB interrupts a second instead of 7000, and the board's emulator about a third of a core lighter (Creator 5 Pro, 2026-12-04). A USB stick plugged in goes into the device's card reader, one at a time.",
+      "warning": "Experimental and less faithful than the printer: the guest sees one camera-with-card-reader device instead of a hub, a camera and sticks. Putting a stick in or taking it out unplugs the whole device and plugs it in again (the printer's kernel looks for no new medium by itself), so the camera is gone for about 2-3 seconds each time (a streamer takes it up again). One stick at a time; network=ethernet (a USB adapter on the same controller) and other USB devices there are refused; the camera cannot be changed while the printer runs. May be taken out again.",
+      "layer": "emulator",
+      "applies": {"firmware": ["any"], "models": ["flashforge-creator5", "flashforge-creator5-pro"]},
+      "value": {"kind": "switch", "default": "off"},
+      "read": {"setting": "usb_composite"},
+      "apply": {"setting": "usb_composite"},
+      "undo": {"setting": "usb_composite", "value": "off"},
+      "after": "next-start",
+      "experimental": true,
+      "speedup": true
     }
   ],
   "presets": {

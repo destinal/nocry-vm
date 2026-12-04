@@ -100,7 +100,7 @@
   "data": {"partition": "userdata", "overlay": ""},
   "networks": {"wifi": {"nic": "user", "device": "rtl8821cu,bus=usb-bus.1,port=1"},
                "ethernet": {"nic": "user", "device": "usb-net,bus=usb-bus.0,port=1.7"}},
-  "usb": {"hub": "usb2", "stick": {"bus": "usb-bus.0"}},
+  "usb": {"hub": "usb2", "stick": {"bus": "usb-bus.0"}, "composite": ["camera", "storage"]},
   "shell": null,
   "adb": {"network": true, "guest_port": 5555, "arch": "mips"},
   "chips": {}

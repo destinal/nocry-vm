@@ -71,7 +71,8 @@
 //!   (`usb`: the printer's socket for one); "option": the machine option that makes the
 //!   board's USB controller, where it is not there without; "hub": the hub on the board in
 //!   front of the controller's one port (usb2 high speed; the setting usb_hub=usb1 chooses QEMU's
-//!   full-speed hub instead).
+//!   full-speed hub instead); "composite" (EXPERIMENTAL): the functions of one bulk-only device
+//!   that replaces hub, camera and sticks there when the setting usb_composite is on (composite.rs).
 //! - "shell", "adb": what the development services need of the emulator (settings of a
 //!   printer, off unless chosen when it is made).
 //!   "adb" with a "stick": the daemon is not put into the printer's storage but onto a USB
@@ -397,6 +398,13 @@ impl Board {
     /// (scribbler-usb2-hub), as the board has; usb1: QEMU's USB 1.1 full-speed one.
     pub fn usb_hub(&self) -> Option<&str> {
         self.v["usb"]["hub"].as_str()
+    }
+
+    /// EXPERIMENTAL ("usb": {"composite": ["camera", "storage"]}): the functions the emulator's
+    /// scribbler-composite may put into one device on the stick bus's root port in place of the
+    /// hub, the camera and the sticks, when the printer's setting usb_composite is on (composite.rs).
+    pub fn usb_composite(&self) -> Option<Vec<String>> {
+        self.v["usb"]["composite"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
     }
 
     /// Machine options that name a file in the printer's directory: (option, file).

@@ -196,8 +196,16 @@ fn device_options(board: &Board, s: &Value) -> Result<Value> {
 /// their images here; a stick whose file or folder is not there is left out of this start, said.
 pub fn start(m: &Machine, board: &Board, say: &dyn Fn(&str)) -> (Option<String>, Vec<String>) {
     let mut args = Vec::new();
+    // (composite: EXPERIMENTAL usb_composite - the sticks go into its card reader's one slot, the
+    // first that can be had; the drive is there empty without one)
+    let composite = crate::composite::functions(m, board).is_some_and(|f| f.iter().any(|x| x == "storage"));
+    let mut in_reader = false;
     for s in sticks(m) {
         let slot = slot_of(&s).to_string();
+        if composite && in_reader {
+            say(&format!("USB stick {slot} ({}) is not plugged in at this start: usb_composite is on, and its card reader has one slot", s["name"].as_str().unwrap_or("")));
+            continue;
+        }
         let path = PathBuf::from(s["path"].as_str().unwrap_or(""));
         let prepared = (|| -> Result<()> {
             if s["kind"] == "folder" {
@@ -211,6 +219,11 @@ pub fn start(m: &Machine, board: &Board, say: &dyn Fn(&str)) -> (Option<String>,
             }
             let d = device_options(board, &s)?;
             args.push("-drive".to_string());
+            if composite {
+                args.push(drive_options(m, &s).replace(&format!(",id={slot},"), &format!(",id={},", crate::composite::DRIVE)));
+                in_reader = true;
+                return Ok(());
+            }
             args.push(drive_options(m, &s));
             args.push("-device".to_string());
             args.push(format!("usb-storage,drive={slot},id={slot}dev,bus={},serial={},removable=on", d["bus"].as_str().unwrap_or(""), serial(&slot)));
@@ -220,7 +233,24 @@ pub fn start(m: &Machine, board: &Board, say: &dyn Fn(&str)) -> (Option<String>,
             say(&format!("USB stick {slot} ({}) is not plugged in at this start: {e:#}", s["name"].as_str().unwrap_or("")));
         }
     }
+    if composite && !in_reader {
+        args.push("-drive".to_string());
+        args.push(format!("if=none,id={}", crate::composite::DRIVE));
+    }
     (board.usb_option().map(str::to_string), args)
+}
+
+/// Whether the stick is in the running printer now: its device, or (composite) its image in the card reader.
+fn in_printer(m: &Machine, pad: &Endpoint, ids: &[String], s: &Value) -> bool {
+    if crate::composite::on(m) {
+        return crate::composite::holds(pad, &image_of(m, s));
+    }
+    ids.contains(&format!("{}dev", slot_of(s)))
+}
+
+/// The USB serial number the printer's Linux sees above the stick's disk.
+fn guest_serial(m: &Machine, slot: &str) -> String {
+    if crate::composite::on(m) { crate::composite::SERIAL.to_string() } else { serial(slot) }
 }
 
 /// Another printer that has this file plugged in (running or not), unless both only read it.
@@ -302,9 +332,9 @@ pub fn list(m: &Machine) -> Value {
     let ids = pad.as_ref().map(plugged_ids);
     let sticks: Vec<Value> = sticks(m).into_iter().map(|mut s| {
         let slot = slot_of(&s).to_string();
-        s["plugged"] = match &ids {
-            Some(ids) => json!(ids.contains(&format!("{slot}dev"))),
-            None => Value::Null,
+        s["plugged"] = match (&ids, &pad) {
+            (Some(ids), Some(pad)) => json!(in_printer(m, pad, ids, &s)),
+            _ => Value::Null,
         };
         if let Some(last) = std::fs::read(report_of(m, &slot)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
             s["last"] = last;
@@ -415,6 +445,11 @@ pub fn plug_with(m: &mut Machine, what: &Path, ro: bool, raw: bool, name: Option
             bail!("size= is for a folder's stick; an image file is as large as it is");
         }
     }
+    if crate::composite::on(m) {
+        if let Some(other) = sticks(m).first() {
+            bail!("usb_composite is on: its card reader has one slot, and {} ({}) is in it - unplug that first", slot_of(other), other["name"].as_str().unwrap_or(""));
+        }
+    }
     let slot = free_slot(m)?;
     let mut s = json!({"slot": slot, "kind": kind, "path": path.display().to_string(), "ro": ro, "name": name.map(str::to_string).unwrap_or_else(|| default_name(&path))});
     if let Some(n) = size {
@@ -486,6 +521,10 @@ pub fn new_blank(m: &mut Machine, size: u64, format: &str, name: Option<&str>, s
 }
 
 fn attach(m: &Machine, board: &Board, s: &Value) -> Result<()> {
+    if crate::composite::on(m) {
+        // (composite: EXPERIMENTAL usb_composite) a card into the reader
+        return crate::composite::insert(m, &image_of(m, s), s["ro"] == true && s["kind"] == "file");
+    }
     let pad = m.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer's emulator does not answer"))?;
     let slot = slot_of(s);
     let device = device_options(board, s)?;
@@ -553,6 +592,14 @@ pub fn mounts(m: &Machine) -> Value {
     match guest(m, script.to_string(), Duration::from_secs(10)) {
         Err(why) => json!({"asked": false, "why": why}),
         Ok(text) => match parse_mounts(&text) {
+            // (composite: EXPERIMENTAL usb_composite - its one disk is the stick in its slot)
+            Some(mut found) if crate::composite::on(m) => {
+                let c = found.as_object_mut().and_then(|o| o.remove(&crate::composite::SERIAL["SCRIBBLER".len()..].to_lowercase()));
+                if let (Some(c), Some(s)) = (c, sticks(m).first()) {
+                    found[slot_of(s)] = c;
+                }
+                json!({"asked": true, "sticks": found})
+            }
             Some(sticks) => json!({"asked": true, "sticks": sticks}),
             None => json!({"asked": false, "why": format!("adb's shell said: {}", text.trim().chars().take(200).collect::<String>())}),
         },
@@ -626,7 +673,7 @@ fn let_go(m: &Machine, slot: &str) -> LetGo {
          [ -n \"$found\" ] || {{ echo SCRIBBLER-USB nodisk; exit 0; }}; sync; r=clean; \
          while read dev mp rest; do case \"$dev\" in /dev/$found*) mp=$(printf '%b' \"$mp\"); umount \"$mp\" 2>/dev/null || r=\"busy $mp\";; esac; done < /proc/mounts; \
          sync; echo SCRIBBLER-USB $r",
-        serial = serial(slot));
+        serial = guest_serial(m, slot));
     match guest(m, script, Duration::from_secs(30)) {
         Ok(text) => match text.lines().find_map(|l| l.trim().strip_prefix("SCRIBBLER-USB ")) {
             Some("clean") => LetGo::Clean,
@@ -668,15 +715,21 @@ pub fn unplug(m: &mut Machine, what: &str, say: &dyn Fn(&str), step: Steps) -> R
     let slot = slot_of(&s).to_string();
     let mut result = json!({"slot": slot, "kind": s["kind"], "path": s["path"]});
     let pad = m.endpoints().find("pad-qmp").filter(|_| m.running());
-    if let Some(pad) = pad.filter(|p| plugged_ids(p).contains(&format!("{slot}dev"))) {
+    if let Some(pad) = pad.filter(|p| in_printer(m, p, &plugged_ids(p), &s)) {
         step(json!({"slot": slot, "step": "asking"}));
         let how = let_go(m, &slot);
         say(&format!("{slot}: {}", let_go_line(&how)));
         result["let_go"] = json!(let_go_line(&how));
         step(json!({"slot": slot, "step": "pulling"}));
-        ask(&pad, "device_del", json!({"id": format!("{slot}dev")}))?;
+        // (composite: EXPERIMENTAL usb_composite) the card out of the reader; its image is closed then
+        let composite = crate::composite::on(m);
+        if composite {
+            crate::composite::eject(m)?;
+        } else {
+            ask(&pad, "device_del", json!({"id": format!("{slot}dev")}))?;
+        }
         let until = Instant::now() + Duration::from_secs(15);
-        while plugged_ids(&pad).contains(&format!("{slot}dev")) {
+        while !composite && plugged_ids(&pad).contains(&format!("{slot}dev")) {
             if Instant::now() > until {
                 bail!("the emulator did not let the stick go in 15 s: it is still plugged in");
             }
@@ -716,7 +769,7 @@ pub fn before_stop(m: &Machine) {
     let Some(pad) = m.endpoints().find("pad-qmp").filter(|_| m.running()) else { return };
     let ids = plugged_ids(&pad);
     for s in sticks(m) {
-        if s["ro"] != true && ids.contains(&format!("{}dev", slot_of(&s))) {
+        if s["ro"] != true && in_printer(m, &pad, &ids, &s) {
             if let LetGo::NotAsked(_) = let_go(m, slot_of(&s)) {
                 return;
             }

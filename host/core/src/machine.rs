@@ -1316,6 +1316,9 @@ impl Machine {
                     bail!("usb_hub: usb2 (a USB 2.0 hub: high speed, as on the board; the default) or usb1 (a USB 1.1 hub: everything on the socket at full speed, 12 Mb/s, as with a slow hub in between)");
                 }
                 self.meta["settings"][k] = v.clone();
+            } else if k == crate::composite::KEY {
+                // (composite: EXPERIMENTAL) camera and sticks as one bulk-only USB device, no hub; from the next start
+                self.meta["settings"][k] = crate::composite::check_setting(self.board().ok().as_ref(), v)?;
             } else if k == "sound" {
                 // the printer's buzzer on this computer's sound card (`sound`): the launcher's window plays it, at once
                 if !matches!(v.as_str(), Some("on" | "off")) {
