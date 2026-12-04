@@ -2121,4 +2121,36 @@ cut_pos_max:-10
         assert_eq!(describe(&path, None).unwrap().0.get("selector"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn the_creator5s_eddy_pins() {
+        let dir = std::env::temp_dir().join(format!("scribbler-cfg-eddy-{}", std::process::id()));
+        let fw = dir.join("fw");
+        std::fs::create_dir_all(&fw).unwrap();
+        let mut hints = Hints::default();
+        for (chip, file, family) in [("eboard", "eBoard.hex", "n32g455"), ("mcu", "mainBoardGD.hex", "gd32h737"), ("levelboard", "levelBoard.hex", "n32g430")] {
+            std::fs::write(fw.join(file), "").unwrap();
+            hints.chips.insert(chip.into(), (file.into(), family.into(), None));
+        }
+        let path = dir.join("printer.cfg");
+        let base = "[mcu eboard]\nserial: /dev/ttyS5\n[mcu]\nserial: /dev/ttyS2\n[mcu levelboard]\nserial: /dev/ttyS7\n\
+                    [printer]\nkinematics: corexy\n[probe]\npin: ^!eboard:PG0\nx_offset: -13\ny_offset: -4\nz_offset: 0.0\n\
+                    [ff_eddy eboard]\nmcu: mcu eboard\ntrigger_threshold: -20\n[ff_eddy levelboard]\nmcu: mcu levelboard\n";
+        let tc = "[creator5_toolchanger]\nstation_x: 28.815\nstation_y: 215.097\nt0_measure_x: 15.800\nt0_measure_y: 215.280\n";
+        std::fs::write(&path, format!("{base}{tc}")).unwrap();
+        let (d, guesses) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!(d["probe"], json!({"pin": "0:PG0", "invert": true, "z": 0.0, "coil": {"pin": "0:PA12", "hz": 2000000.0, "hz_per_mm": 60000.0}}));
+        assert_eq!(d["probe_offset"], json!([-13.015, 0.183]));
+        assert_eq!(d["fixture"], json!({"pin": "2:PA0", "hz": 2200000.0, "hz_per_mm": 60000.0, "x": 15.8, "y": 215.28, "radius": 4.0, "depth": 1.0}));
+        assert!(!guesses.iter().any(|g| g.starts_with("the switch probe closes")));
+        // without the tool changer's calibration: the pin where [probe] says, no cup
+        std::fs::write(&path, base).unwrap();
+        let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!((&d["probe_offset"], d.get("fixture")), (&json!([-13.0, -4.0]), None));
+        // without [ff_eddy]: a switch probe, as on other printers
+        std::fs::write(&path, base.split("[ff_eddy").next().unwrap()).unwrap();
+        let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!((&d["probe"], d.get("probe_offset")), (&json!({"pin": "0:PG0", "invert": true, "z": 2.0}), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
