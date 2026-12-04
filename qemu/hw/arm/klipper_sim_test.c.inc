@@ -727,6 +727,59 @@ static void test_probe(void)
     CHECK(T.pin[80] == 0);
 }
 
+/* the probe with its sensor on an analogue input (use_adc: the CR-10 SE's piezo), the Z motor on the same chip, one pin between */
+static void test_probe_adc(void)
+{
+    TMsg *m;
+    uint64_t t;
+
+    t_new(false);
+    t_configure(2);
+    CMD(110, "config_pres_prtouch", L(0), L(1), L(1), L(80), L(100));
+    CMD(111, "add_pres_prtouch", L(0), L(0), L(17), L(0));
+    CMD(115, "config_step_prtouch", L(1), L(1), L(81), L(100));
+    CMD(116, "add_step_prtouch", L(1), L(0), L(21), L(22), L(1), L(0));
+    CMD(120, "finalize_config", L(1));
+    CHECK(!T.k->shutdown && t_count(KR_DEBUG_PRTOUCH) == 4);
+    T.adc = 0;
+    /* readings as they are, every acq_ms (here 4: three in 12 ms) */
+    CMD(1000, "read_pres_prtouch", L(0), L(4), L(3));
+    t_run(13000);
+    CHECK(t_count(KR_READ_PRES) == 3 && t_last(KR_READ_PRES)->v[2] == 0);
+    CMD(20000, "read_pres_prtouch", L(0), L(1), L(0));
+    T.adc = 7;
+    CMD(20001, "read_pres_prtouch", L(0), L(1), L(1));
+    t_run(23000);
+    CHECK(t_count(KR_READ_PRES) == 4 && t_last(KR_READ_PRES)->v[2] == 7);
+    /* touched: the last 2 smoothed readings at or above 2800 */
+    T.adc = 0;
+    CMD(30001, "start_pres_prtouch", L(0), L(0), L(1), L(10), L(1), L(0), L(1000), L(2), L(2800));
+    CMD(30002, "start_step_prtouch", L(1), L(0), L(10), L(100000), L(312), L(160), L(5), L(16), L(0));
+    for (t = 31000; t < 3000000 && !t_count(KR_RUN_PRES); t += 1000) {
+        T.adc = t > 1000000 ? (t - 1000000) / 100 < 4095 ? (t - 1000000) / 100 : 4095 : 0;     /* pressed from 1 s: 10 a millisecond */
+        T.input[81] = T.pin[80];
+        t_run(t);
+    }
+    t_run(t + 400000);
+    m = t_last(KR_RUN_PRES);
+    CHECK(m && T.pin[80] == 1 && t_count(KR_RUN_STEP) == 8);
+    /* the second reading at 2800 triggered: 1.28 s from the start of the press, give or take the steps of a ms */
+    CHECK(m && m->v[3] == 1 && m->v[10] == m->v[2] && m->v[11] >= 2800 && m->v[11] < 2830 && m->v[2] >= 12790 && m->v[2] < 12900);
+    /*
+     * a falling record is turned over (4096 less each reading): a steady 1000 is no touch, but
+     * once it falls below where it began, 1000 counts as 3096 - a touch (the firmware's own way;
+     * a steady 3500 likewise is one, its "mistrigger")
+     */
+    T.adc = 1000;
+    CMD(t + 400001, "start_pres_prtouch", L(0), L(0), L(0), L(0), L(0), L(0), L(0), L(0), L(0));
+    CMD(t + 400002, "start_pres_prtouch", L(0), L(0), L(1), L(10), L(1), L(0), L(1000), L(2), L(2800));
+    t_run(t + 450000);
+    CHECK(T.pin[80] == 0);
+    T.adc = 990;
+    t_run(t + 452500);
+    CHECK(T.pin[80] == 1);
+}
+
 int main(void)
 {
     test_numbers();
@@ -739,6 +792,7 @@ int main(void)
     test_buses();
     test_no_model();
     test_probe();
+    test_probe_adc();
     printf("%d checks, %d failed\n", t_checks, t_failed);
     return t_failed != 0;
 }

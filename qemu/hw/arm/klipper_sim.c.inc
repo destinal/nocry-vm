@@ -240,6 +240,8 @@ struct KsObj {
         } fan;
         struct {                                /* the gauges' side of Creality's nozzle-pressure probe */
             int n, clk[4], sda[4], swap_pin;
+            bool use_adc;                       /* inputs on the converter (clk: the input), klipper_sim_nebula.c.inc */
+            int adc_every, adc_wait;            /* ... read every adc_every ms (acq_ms) */
             uint32_t tick_ticks;                /* the chip's clock ticks to one of the probe's (sys_time_duty us) */
             int32_t base[4];
             /* averaging (deal_avgs) */

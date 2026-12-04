@@ -31,6 +31,9 @@
 #define KS_PR_VERSION   307             /* what this firmware's probe code says of itself in its debug lines */
 #define KS_PR_RING      32
 
+/* the sensor on an analogue input (use_adc: the CR-10 SE's) */
+#include "klipper_sim_nebula.c.inc"
+
 static uint32_t ks_pr_tick(KSim *k, uint32_t tick_ticks)
 {
     /* whole milliseconds, in ticks of sys_time_duty microseconds */
@@ -53,6 +56,9 @@ static bool ks_pres_take(KSim *k, KsObj *o, int32_t v[4])
 {
     int i;
 
+    if (o->u.pres.use_adc) {
+        return ks_pres_adc_take(k, o, v);
+    }
     if (!k->hw.gauge) {
         return false;
     }
@@ -162,8 +168,8 @@ static void ks_pres_event(KSim *k, KsTimer *tm)
         }
         return;
     }
-    for (i = 0; i < 4; i++) {
-        v[i] -= o->u.pres.base[i];
+    for (i = 0; i < 4 && !o->u.pres.use_adc; i++) {
+        v[i] -= o->u.pres.base[i];         /* (an analogue input's readings are kept as they are) */
     }
     if (o->u.pres.read_left) {
         KS_SEND(k, KR_READ_PRES, o->oid, ks_pr_tick(k, o->u.pres.tick_ticks), v[0], v[1], v[2], v[3]);
@@ -175,7 +181,7 @@ static void ks_pres_event(KSim *k, KsTimer *tm)
     o->u.pres.ring_tick[o->u.pres.ring_n % KS_PR_RING] = ks_pr_tick(k, o->u.pres.tick_ticks);
     o->u.pres.ring_n++;
     o->u.pres.buf_cnt++;
-    if (ks_pres_touched(o) >= (o->u.pres.need_cnt ? o->u.pres.need_cnt : 1)) {
+    if ((o->u.pres.use_adc ? ks_pres_adc_touched(o) : ks_pres_touched(o)) >= (o->u.pres.need_cnt ? o->u.pres.need_cnt : 1)) {
         o->u.pres.run = false;
         o->u.pres.tri_time = ks_pr_tick(k, o->u.pres.tick_ticks);
         ks_pres_swap(k, o, 1);
@@ -209,11 +215,9 @@ static void ks_config_pres_prtouch(KSim *k, const int64_t *a, const uint8_t *dat
     if (!o) {
         return;
     }
-    if (a[1]) {
-        /* gauges on analogue inputs (the CR-10 SE's): another reading and another test */
-        ks_no_model(k, "config_pres_prtouch use_adc=1");
-        return;
-    }
+    /* gauges on analogue inputs (the CR-10 SE's): another reading and another test (klipper_sim_nebula.c.inc) */
+    o->u.pres.use_adc = !!a[1];
+    o->u.pres.adc_every = 1;
     if (a[2] < 1 || a[2] > 4) {
         ks_shutdown(k, "Max of 4 hx711");
         return;
@@ -240,8 +244,10 @@ static void ks_add_pres_prtouch(KSim *k, const int64_t *a, const uint8_t *data, 
     }
     o->u.pres.clk[a[1]] = a[2];
     o->u.pres.sda[a[1]] = a[3];
-    k->hw.pin_out(k->hw.opaque, a[2], 0);
-    k->hw.pin_input(k->hw.opaque, a[3], 0);
+    if (!o->u.pres.use_adc) {
+        k->hw.pin_out(k->hw.opaque, a[2], 0);
+        k->hw.pin_input(k->hw.opaque, a[3], 0);
+    }
     ks_pr_debug(k, o->oid, a[1], a[2], a[3], 0, 0);
 }
 
@@ -289,6 +295,10 @@ static void ks_read_pres_prtouch(KSim *k, const int64_t *a, const uint8_t *data,
         return;
     }
     o->u.pres.read_left = a[2];
+    if (o->u.pres.use_adc) {
+        o->u.pres.adc_every = a[1] > 0 ? a[1] : 1;
+        o->u.pres.adc_wait = 0;
+    }
     if (a[2]) {
         ks_pr_debug(k, o->oid, a[1], a[2], 0, 0, 0);
         ks_pres_arm(k, o);
@@ -312,6 +322,10 @@ static void ks_start_pres_prtouch(KSim *k, const int64_t *a, const uint8_t *data
         return;
     }
     o->u.pres.tri_dir = a[1];
+    if (o->u.pres.use_adc) {
+        o->u.pres.adc_every = a[2];
+        o->u.pres.adc_wait = 0;
+    }
     o->u.pres.send_ms = a[3];
     o->u.pres.need_cnt = a[4];
     o->u.pres.hftr_cut = a[5];
