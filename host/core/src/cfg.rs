@@ -778,6 +778,51 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         guesses.push(format!("the bed's calibration hole at X {} Y {} (the firmware's own figures): radius 7.5 mm for the nozzle's middle, {depth} mm \
                               deep, the build plate 0.6 mm thick - guesses; the nozzles of heads 1 to 3 sit {:?} mm off the first's", hole[0], hole[1], &offsets[1..]));
     }
+    // The FlashForge Creator 5's docks ([creator5_toolchanger], the simulator's c5_docks_carriage()): four holders at
+    // the right-hand side, which the carriage comes into along +X (tN_dock_x/y); each head's two switches, closed in
+    // its holder ([gcode_button extruder_posN], the dock_buttons) and touching the carriage (extruder_grabN, the
+    // grab_buttons); the lock on the carriage ([manual_stepper gear_stepper], its end switch at the open end).
+    // Each nozzle against the bare carriage's probe, as the firmware's factory figures put it: Z offset
+    // tN_measure_z - station_z below it, X and Y as tN_measure - t0_measure (the firmware sets those as its
+    // G-code offsets). A printer's /usr/data/firmwareRes/config/extruder.json overrides the figures there; not read here.
+    if let (false, Some(tc)) = (d.contains_key("docks"), p.sec("creator5_toolchanger")) {
+        let mut heads = Vec::new();
+        let names = |key: &str, stem: &str| -> Vec<String> {
+            tc.get(key).map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_else(|| (1..=4).map(|n| format!("{stem}{n}")).collect())
+        };
+        let (docks, grabs) = (names("dock_buttons", "extruder_pos"), names("grab_buttons", "extruder_grab"));
+        let button = |name: Option<&String>| name.and_then(|n| p.sec(&format!("gcode_button {n}"))).and_then(|b| b.get("pin"));
+        let station_z = num(Some(tc), "station_z", -1.078);
+        let m0 = [num(Some(tc), "t0_measure_x", 0.0), num(Some(tc), "t0_measure_y", 0.0)];
+        for n in 0..4 {
+            let at = |k: &str| tc.get(&format!("t{n}_{k}")).and_then(|v| v.trim().parse::<f64>().ok());
+            let (Some(x), Some(y)) = (at("dock_x"), at("dock_y")) else { continue };
+            let (dp, gp) = (button(docks.get(n)), button(grabs.get(n)));
+            let off = [round3(m0[0] - at("measure_x").unwrap_or(m0[0])), round3(m0[1] - at("measure_y").unwrap_or(m0[1])),
+                       round3(station_z - at("measure_z").unwrap_or(station_z + 2.5))];
+            heads.push(json!({"x": x, "y": y, "latch": 0, "offset": off,
+                                   "dock_pin": pin_json(p.pin(dp)), "dock_low": p.inverted(dp),
+                                   "grab_pin": pin_json(p.pin(gp)), "grab_low": p.inverted(gp)}));
+        }
+        let mut docks_json = json!({"heads": heads, "plate": 1.0});
+        if let Some(g) = p.sec("manual_stepper gear_stepper") {
+            let get = |k: &str| g.get(k);
+            let steps = num(Some(g), "full_steps_per_rotation", 200.0) * num(Some(g), "microsteps", 16.0) / num(Some(g), "rotation_distance", 1.0);
+            // the lock's first turn (STEPPER_LOCK's MOVE=, 0.07): it holds a head from half of it, and turns no further than 12/7 of it
+            let text = p.sec("gcode_macro STEPPER_LOCK").and_then(|m| m.get("gcode")).cloned().unwrap_or_default();
+            let first = text.split_whitespace().find_map(|w| w.strip_prefix("MOVE=")?.parse::<f64>().ok()).filter(|v| *v > 0.0).unwrap_or(0.07);
+            docks_json["lock"] = json!({"step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))),
+                                        "dir_low_is_up": p.inverted(get("dir_pin")), "stop": pin_json(p.pin(get("endstop_pin"))),
+                                        "stop_low": p.inverted(get("endstop_pin")), "steps_per_mm": steps,
+                                        "holds": (first / 2.0 * 1e4).round() / 1e4, "stroke": (first * 12.0 / 7.0 * 1e4).round() / 1e4});
+            guesses.push(format!("the tool lock on the carriage holds a head once turned {} from its open end (half the firmware's first turn), \
+                                  {} at most", docks_json["lock"]["holds"], docks_json["lock"]["stroke"]));
+        }
+        guesses.push(format!("{} tool heads in holders at the right: the carriage is at a holder within 2 mm of its Y and 1 mm of its X; \
+                              the build plate 1 mm thick - guesses", docks_json["heads"].as_array().map_or(0, Vec::len)));
+        d.insert("docks".into(), docks_json);
+    }
     if !coils.is_empty() {
         d.insert("coils".into(), Value::Array(coils));
     }

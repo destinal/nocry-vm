@@ -2390,6 +2390,22 @@ typedef struct BoardDesc {
             int step_pin, dir_pin, driver;
             bool dir_low_is_up;
         } ext[NPLACE];
+        /*
+         * The FlashForge Creator 5's kind of dock (c5_docks_carriage(); lock.step_pin NOPIN: not this
+         * kind): the carriage comes into a head's holder along +X at the holder's Y (x, y: the
+         * configuration's tN_dock_x/y), and a small motor on the carriage turns its lock (lock:
+         * [manual_stepper gear_stepper], its end switch at the open end).  Each head has two
+         * switches ([gcode_button extruder_posN], extruder_grabN): in its holder, and touching the
+         * carriage; `*_low`: the pin is low while the switch is closed.
+         */
+        int dock_pin[NPLACE], grab_pin[NPLACE];
+        bool dock_low[NPLACE], grab_low[NPLACE];
+        struct {
+            int step_pin, dir_pin, stop_pin;
+            bool dir_low_is_up, stop_low;
+            double steps_per_mm;    /* the configuration's unit of the lock's travel */
+            double holds, stroke;   /* turned this far from the open end it holds a head; it turns no further than stroke */
+        } lock;
     } dock;
     struct {                        /* analogue inputs something on the board holds at a level ("analog"): 0 to 4095 */
         int mcu, channel, value;
@@ -2783,6 +2799,11 @@ typedef struct World {
     double gen_temp[NGENERIC];
     double chamber_temp;
     int32_t chamber_fans_on;
+    /* the Creator 5's tool lock on the carriage (c5_lock_step()): how far its motor has turned it from the open
+       end, in the configuration's units of [manual_stepper gear_stepper] (0: open, at its end switch), and
+       whether it holds (a head on the carriage stays there; the tool head's emulator works both out) */
+    double lock_at;
+    int32_t lock_holds;
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -2994,6 +3015,10 @@ static void probe_descent_rest(BoardState *s, int64_t now);
 static void changer_update(BoardState *s);
 static void changer_head(BoardState *s);
 static void docks_update(BoardState *s);
+static bool c5_docks(const BoardDesc *d);
+static void c5_docks_carriage(BoardState *s);
+static void c5_pins(BoardState *s);
+static void c5_lock_step(BoardState *s);
 struct Accel;
 static uint8_t accel_spi_byte(struct Accel *a, uint8_t in);
 enum { SENSE_HEAD, SENSE_DOCK, SENSE_ACTIVE, SENSE_LATCHED, SENSE_FILAMENT };
@@ -3772,6 +3797,10 @@ static void docks_update(BoardState *s)
     if (!k->n) {
         return;
     }
+    if (c5_docks(s->d)) {
+        c5_docks_carriage(s);                   /* the Creator 5's kind (below) */
+        return;
+    }
     x = coordinate(s, AXIS_X);
     y = coordinate(s, AXIS_Y);
     s->dock_y_was = y;
@@ -3808,6 +3837,118 @@ static void docks_update(BoardState *s)
     if (w->tool_on != on + 1) {
         qatomic_set(&w->tool_on, on + 1);
     }
+}
+
+/*
+ * ---- the FlashForge Creator 5's docks ----
+ * Four heads, each in its holder at the right-hand side or on the carriage.  The carriage comes
+ * into a holder along +X at the holder's Y, and a motor on the carriage turns a lock that holds
+ * the head [as the firmware does it: OpenCreator's creator5_toolchanger.py, printer.motor.cfg
+ * (MOTOR_GRAB, MOTOR_GRAB2, MOTOR_RELEASE), config-docs/CREATOR5_TOOLCHANGER.md]:
+ *   fetching: the empty carriage comes in to the holder's X, where the head's "grab" switch
+ *     closes as the carriage touches it; the lock is turned and the carriage pulls back with
+ *     the head, out of its holder;
+ *   bringing back: in with the head to the holder's X, where its holder switch closes (its grab
+ *     switch still closed); the lock is turned back to its end switch; the carriage leaves.
+ * So here: the carriage is at a holder within C5_ALIGN_MM of its Y and no more than C5_SEAT_MM
+ * short of its X.  A head's holder switch is closed while the head is in its holder - not on
+ * the carriage, or on it with the carriage at that holder; its grab switch while it touches the
+ * carriage - on it, or in its holder with the empty carriage there.  The lock holds once turned
+ * lock.holds from its open end: turned that far at a holder (empty carriage) it takes that
+ * holder's head; turned back short of it with the head at the head's own holder it leaves the
+ * head there - anywhere else the head falls off the carriage (control headN=in puts it back).
+ * A jammed holder (control dockN=jam) neither gives its head up nor takes it back.
+ * NOT from a real printer: the two tolerances, and where in its turn the lock takes hold
+ * (cfg.rs's guess).
+ * The emulator of the chip that steps X and Y works out dock_in, the tool head's (the lock's)
+ * tool_on and the lock; each tells the one with the switches when it changes something.
+ */
+#define C5_ALIGN_MM     2.0
+#define C5_SEAT_MM      1.0
+
+static bool c5_docks(const BoardDesc *d)
+{
+    return d->dock.n && d->dock.lock.step_pin != NOPIN;
+}
+
+/* the switches, where they are: the heads' two each, the lock's end switch */
+static void c5_pins(BoardState *s)
+{
+    const typeof(s->d->dock) *k = &s->d->dock;
+    World *w = s->w;
+    int i, on = w->tool_on - 1, in = w->dock_in - 1;
+
+    if (!c5_docks(s->d)) {
+        return;
+    }
+    for (i = 0; i < k->n; i++) {
+        bool out = w->head_out >> i & 1;
+        bool held = !out && (on != i || in == i), touch = !out && (on == i || (on < 0 && in == i));
+
+        pin_set(s, k->dock_pin[i], held != k->dock_low[i]);
+        pin_set(s, k->grab_pin[i], touch != k->grab_low[i]);
+    }
+    pin_set(s, k->lock.stop_pin, (w->lock_at <= 0) != k->lock.stop_low);
+}
+
+static void c5_tell(BoardState *s)
+{
+    c5_pins(s);
+    board_notify(s, s->d->dock.dock_pin[0]);
+}
+
+/* the carriage has moved (docks_update(), in the emulator of the chip that steps X and Y) */
+static void c5_docks_carriage(BoardState *s)
+{
+    const typeof(s->d->dock) *k = &s->d->dock;
+    double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y);
+    int i, in = -1;
+
+    for (i = 0; i < k->n; i++) {
+        if (fabs(y - k->y[i]) <= C5_ALIGN_MM && x >= k->x[i] - C5_SEAT_MM) {
+            in = i;
+        }
+    }
+    if (s->w->dock_in != in + 1) {
+        qatomic_set(&s->w->dock_in, in + 1);
+        c5_tell(s);
+    }
+}
+
+/* a step of the lock's motor (in the tool head's emulator) */
+static void c5_lock_step(BoardState *s)
+{
+    const typeof(s->d->dock) *k = &s->d->dock;
+    World *w = s->w;
+    bool up = pin_get(s, k->lock.dir_pin) != k->lock.dir_low_is_up, holds;
+    int on = w->tool_on - 1, in = w->dock_in - 1;
+    double was = w->lock_at;
+
+    /* (at its open end it turns no further back: that end is a stop) */
+    w->lock_at = MAX(0, MIN(k->lock.stroke, was + (up ? 1 : -1) / k->lock.steps_per_mm));
+    if ((was <= 0) != (w->lock_at <= 0)) {
+        pin_set(s, k->lock.stop_pin, (w->lock_at <= 0) != k->lock.stop_low);
+    }
+    holds = w->lock_at >= k->lock.holds;
+    if (holds == !!w->lock_holds) {
+        return;
+    }
+    qatomic_set(&w->lock_holds, holds);
+    if (holds && on < 0 && in >= 0 && !(w->head_out >> in & 1) && !(w->dock_jam >> in & 1)) {
+        on = in;
+        fprintf(stderr, "docks: head %d locked onto the carriage\n", in);
+    } else if (!holds && on >= 0 && in == on && !(w->dock_jam >> on & 1)) {
+        fprintf(stderr, "docks: head %d let go in its holder\n", on);
+        on = -1;
+    } else if (!holds && on >= 0 && in != on) {
+        fprintf(stderr, "docks: the lock opened away from head %d's holder: the head fell off the carriage\n", on);
+        qatomic_or(&w->head_out, 1 << on);
+        on = -1;
+    }
+    if (w->tool_on != on + 1) {
+        qatomic_set(&w->tool_on, on + 1);
+    }
+    c5_tell(s);
 }
 
 /*
@@ -5416,6 +5557,7 @@ static void board_look(void *opaque)
     }
     changer_update(s);
     changer_head(s);
+    c5_pins(s);                                 /* the Creator 5's docks: the heads' switches, the lock's */
     {
         int i;
 
@@ -6134,7 +6276,11 @@ static void axis_step(BoardState *s, int axis, int level)
     if (axis == AXIS_E) {
         s->w->fpos[0] += up ? 1 : -1;
     }
-    if (axis == AXIS_E && d->dock.n && s->w->tool_on != 1) {
+    if (axis == AXIS_E && c5_docks(d)) {
+        if (!s->w->tool_on) {
+            return;                             /* the Creator 5: the carriage's one motor feeds the head on it - none there */
+        }
+    } else if (axis == AXIS_E && d->dock.n && s->w->tool_on != 1) {
         s->w->epos[0] += up ? 1 : -1;           /* the first head's extruder turns in its dock: nothing lands on the part */
         return;
     }
@@ -6432,6 +6578,12 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     if (pin == d->buzzer && d->buzzer != NOPIN) {
         buzzer_pin(s, level);
+        return;
+    }
+    if (c5_docks(d) && pin == d->dock.lock.step_pin) {
+        if (level > 0) {
+            c5_lock_step(s);                    /* the Creator 5's tool lock: a step at each rising edge */
+        }
         return;
     }
     if (d->lcd.clk != NOPIN && (pin == d->lcd.mosi || pin == d->lcd.cs || pin == d->lcd.a0 || pin == d->lcd.rst)) {
@@ -6907,6 +7059,7 @@ static void board_init(BoardState *s)
         s->w->clamp_open = s->w->head_sees = 0;
         /* tool heads with docks: all in their docks, the plate on, the nozzles where the description puts them */
         s->w->tool_on = s->w->head_out = s->w->dock_jam = s->w->dock_in = s->w->plate_off = 0;
+        s->w->lock_at = s->w->lock_holds = 0;  /* the Creator 5's tool lock: open */
         for (i = 0; i < NPLACE; i++) {
             s->w->epos[i] = 0;
             for (int c = 0; c < 3; c++) {
@@ -6979,6 +7132,7 @@ static void board_init(BoardState *s)
     }
     changer_update(s);
     changer_head(s);
+    c5_pins(s);
     for (i = 0; i < d->ndriver; i++) {
         Driver *dr = &s->driver[i];
 
@@ -8040,8 +8194,26 @@ static const BoardDesc *desc_load(const char *path)
                 d->dock.ext[i].dir_pin = desc_pin(h, "dir");
                 d->dock.ext[i].dir_low_is_up = qdict_get_try_bool(h, "dir_low_is_up", false);
                 d->dock.ext[i].driver = desc_num(h, "driver", -1);
+                /* the Creator 5's: the head's two switches */
+                d->dock.dock_pin[i] = desc_pin(h, "dock_pin");
+                d->dock.grab_pin[i] = desc_pin(h, "grab_pin");
+                d->dock.dock_low[i] = qdict_get_try_bool(h, "dock_low", true);
+                d->dock.grab_low[i] = qdict_get_try_bool(h, "grab_low", true);
             }
         }
+    }
+    {
+        /* the Creator 5's tool lock (c5_lock_step()); without one, docks of the Snapmaker U1's kind */
+        const QDict *lock = sub ? qdict_get_qdict(sub, "lock") : NULL;
+
+        d->dock.lock.step_pin = desc_pin(lock, "step");
+        d->dock.lock.dir_pin = desc_pin(lock, "dir");
+        d->dock.lock.stop_pin = desc_pin(lock, "stop");
+        d->dock.lock.dir_low_is_up = lock && qdict_get_try_bool(lock, "dir_low_is_up", false);
+        d->dock.lock.stop_low = !lock || qdict_get_try_bool(lock, "stop_low", true);
+        d->dock.lock.steps_per_mm = MAX(1, desc_num(lock, "steps_per_mm", 1));
+        d->dock.lock.stroke = MAX(1 / d->dock.lock.steps_per_mm, desc_num(lock, "stroke", 0.12));
+        d->dock.lock.holds = MAX(1 / d->dock.lock.steps_per_mm, MIN(d->dock.lock.stroke, desc_num(lock, "holds", 0.035)));
     }
     l = qdict_get_qlist(o, "analog");
     if (l) {
@@ -8719,7 +8891,12 @@ static char *boards_get_status(Object *obj, Error **errp)
         for (i = 0; i < d->dock.n; i++) {
             g_string_append_printf(o, "%s[%g, %g, %g]", i ? ", " : "", w->head_off[i][0], w->head_off[i][1], w->head_off[i][2]);
         }
-        g_string_append(o, "]}");
+        g_string_append(o, "]");
+        if (c5_docks(d)) {
+            /* the Creator 5's tool lock: how far turned from its open end (the configuration's units), holding */
+            g_string_append_printf(o, ", \"lock\": %.4f, \"lock_holds\": %s", w->lock_at, w->lock_holds ? "true" : "false");
+        }
+        g_string_append(o, "}");
     }
     if (d->mains.pin != NOPIN) {
         /* a printer that watches the mains: whether they are there (control mains=off cuts them) */
