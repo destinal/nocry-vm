@@ -996,7 +996,7 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
          */
         uint8_t *sys;
 
-        memory_region_init_rom(&h->sysmem, owner, n_sysmem, SYSMEM_SIZE, &error_fatal);
+        memory_region_init_rom(&h->sysmem, NULL, n_sysmem, SYSMEM_SIZE, &error_fatal);
         memory_region_add_subregion(&s->mem, SYSMEM_BASE, &h->sysmem);
         sys = memory_region_get_ram_ptr(&h->sysmem);
         memset(sys, 0xff, SYSMEM_SIZE);
