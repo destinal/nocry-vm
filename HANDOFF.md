@@ -9349,6 +9349,8 @@ Printers simke, simcr10 (now set chips=emulated), chipswitch: stopped, kept.
   once; `-j 1` about 4 s). `gen_vectors.py` writes the JSON files. Lines to the emulator are TCP
   connections QEMU makes to 127.0.0.1, so it should run alike on Linux, macOS and Windows (run
   only on Linux so far).
+- **`docs/creator5-provenance.md`**: how the contribution was reviewed (method, A 9 / B 13 / C 0,
+  the vendor references V1-V22, what rests on firmware behaviour, licences).
 
 ### Tests that need no printer
 
