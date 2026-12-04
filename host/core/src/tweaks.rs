@@ -13,6 +13,10 @@
 //!   applied when it is changed and again each time Klipper becomes ready (`keep_applied`, run
 //!   by the printer's own `scribbler run`): SimpleAF's configuration sets the pin back at every
 //!   Klipper start.
+//! - `extra`: a Klipper extra of ours put into the running printer through our adb service while
+//!   the tweak is on, taken out when it is off (fake_shaper: `instant`); Klipper is restarted by
+//!   itself to load or unload it, when it is idle (`instant::sync`, and `instant::keep` in the
+//!   printer's own run each time Klipper becomes ready).
 //!
 //! A tweak that changes Klipper's configuration restarts nothing by itself: it is staged, and
 //! the tab says "needs restart (Klipper)" with a Restart now (`restart`), not while printing.
@@ -50,7 +54,7 @@ fn presets() -> &'static Value {
 
 /// A setting of a tweak that machine.rs has no rule of its own for (the live ones).
 pub fn is_setting(key: &str) -> bool {
-    by_id(key).is_some_and(|t| t["layer"] == "live")
+    by_id(key).is_some_and(|t| t["layer"] == "live" || t["layer"] == "extra")
 }
 
 /// The tweak is for this model: the models it names ("applies": {"models"}), else all.
@@ -459,6 +463,28 @@ pub fn list(m: &Machine) -> Value {
                     e["why_not"] = json!("The printer is on: this is written into its storage, so only while it is off.");
                 }
             }
+            Some("extra") => {
+                // a Klipper extra of ours, through our adb service (`instant`)
+                let recorded = crate::instant::recorded_for(&model);
+                if !crate::adb::has(m) {
+                    e["enabled"] = json!(false);
+                    e["why_not"] = json!("Needs the printer's adb service: a printer made with adb=on (or the window's Developer access).");
+                } else if recorded.is_none() && saved != "on" {
+                    e["enabled"] = json!(false);
+                    e["why_not"] = json!("Nothing recorded for this printer yet: every test would run for real.");
+                }
+                e["recorded"] = json!(recorded);
+                e["state"] = json!(if !running {
+                    format!("saved: {}; applied when the printer runs (Klipper restarts once, when idle)", say_value(t, &saved))
+                } else {
+                    match crate::instant::state(m) {
+                        Ok(s) if s["applied"] == true => format!("{} (in Klipper)", say_value(t, &saved)),
+                        Ok(s) if s["loaded"].is_null() => format!("saved: {}; Klipper has not loaded it yet (restarts when idle)", say_value(t, &saved)),
+                        Ok(_) => format!("saved: {}; Klipper still has the old one (restarts when idle)", say_value(t, &saved)),
+                        Err(err) => format!("saved: {}; not read ({err:#})", say_value(t, &saved)),
+                    }
+                });
+            }
             _ => {
                 let object = t["read"]["object"].as_str().unwrap_or("");
                 if !running {
@@ -524,10 +550,31 @@ pub fn set(m: &mut Machine, id: &str, value: &Value) -> Result<Value> {
     }
     let t = by_id(id).ok_or_else(|| anyhow!("no such tweak \"{id}\" (scribbler tweaks ID lists them)"))?;
     let value = if value.is_null() || value.as_str() == Some("default") { Value::Null } else { value.clone() };
+    // (an extra's tweak switched back is saved as "off": the printer's run then takes it out)
+    let value = if value.is_null() && t["layer"] == "extra" { t["value"]["default"].clone() } else { value };
     m.set_settings(&json!({ id: value }))?;
     let mut notes = Vec::new();
     let mut applied = false;
     match t["layer"].as_str() {
+        Some("extra") => {
+            if !m.running() {
+                notes.push("saved; applied when the printer runs: the extra is put in (or taken out) and Klipper restarts once, when idle".into());
+            } else {
+                let r = crate::instant::sync(m)?;
+                for c in r["changed"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    notes.push(c.to_string());
+                }
+                if r["restarted"] == true {
+                    applied = true;
+                    notes.push("Klipper restarted to load or unload the extra".into());
+                } else if let Some(why) = r["why_not"].as_str() {
+                    notes.push(format!("Klipper restarts to load or unload the extra: {why}"));
+                } else {
+                    applied = r["restart"] != true;
+                    notes.push("as Klipper has it already".into());
+                }
+            }
+        }
         Some("emulator") => notes.push(if m.running() { "takes effect at the printer's next start" } else { "from the next start" }.to_string()),
         Some("image") => {
             let lines: Vec<String> = m.meta["first_start"]["written"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -664,6 +711,8 @@ pub fn restart(m: &Machine) -> Result<Value> {
 /// where Klipper's state differs. Asks Moonraker every 3 s, and only while such a setting is
 /// saved; says nothing to Klipper while it is not ready. Ends with the program.
 pub fn keep_applied(id: String) {
+    // (the Klipper extra's tweaks have their own watch: through adb, also without Moonraker)
+    crate::instant::keep(id.clone());
     std::thread::spawn(move || {
         let mut was_ready = false;
         let mut last: std::collections::HashMap<String, Value> = Default::default();
@@ -730,7 +779,7 @@ mod tests {
         for t in all() {
             let id = t["id"].as_str().unwrap();
             assert!(t["label"].is_string() && t["description"].is_string(), "{id}");
-            assert!(matches!(t["layer"].as_str(), Some("emulator" | "live" | "image")), "{id}");
+            assert!(matches!(t["layer"].as_str(), Some("emulator" | "live" | "image" | "extra")), "{id}");
             assert!(matches!(t["after"].as_str(), Some("nothing" | "next-start" | "klipper-restart")), "{id}");
             assert!(t["applies"]["firmware"].is_array() && t["value"]["kind"].is_string() && t["read"].is_object(), "{id}");
             assert!(t["apply"].is_object() || t["needs_agent"].is_string(), "{id}");
@@ -749,6 +798,10 @@ mod tests {
         assert_eq!(check_setting("fast_heat", &json!(30)), Ok(json!(30.0)));
         assert!(check_setting("fast_heat", &json!(101)).is_err());
         assert!(is_setting("heat_soak") && is_setting("skip_bed_mesh") && !is_setting("fast_heat") && !is_setting("network"));
+        // the Klipper extra's: a saved switch, listed among the speed-ups while on
+        assert!(is_setting("fake_shaper"));
+        assert_eq!(speedups(&json!({"fake_shaper": "on"})), vec!["fake_shaper=on"]);
+        assert!(speedups(&json!({"fake_shaper": "off"})).is_empty());
         let t = by_id("fast_heat").unwrap();
         assert!(same_value(t, &json!(20.0), &json!("on")));
         assert_eq!(say_value(t, &json!("on")), "on (20x)");

@@ -90,6 +90,20 @@
       "after": "next-start",
       "experimental": true,
       "speedup": true
+    },
+    {
+      "id": "fake_shaper",
+      "label": "Instant input shaping",
+      "description": "SHAPER_CALIBRATE and TEST_RESONANCES - from the console, the web pages, macros and the printer's own self-check or calibration - end at once with what the full test gave when this emulated printer was measured: the same console lines, the recommended shaper and frequency, the CSV files, input_shaper applied and the values staged for SAVE_CONFIG as the firmware itself does it. Only the shaking sweep with the accelerometer and the analysis are skipped (their recorded results are given instead). A call that was not measured that way (another axis set, test point or frequency range) runs for real. ACCELEROMETER_QUERY and MEASURE_AXES_NOISE stay real. A small Klipper extra of scribbler's (scribbler_instant) is put into the printer through its adb service while this is on, and taken out when it is off; Klipper restarts once to load or unload it, when idle.",
+      "warning": "Less faithful than the printer: the result is the one recorded on this emulated printer, not measured again. Leave it off to test accelerometers, the resonance test, its timing or what the printer does during it. Needs the printer's adb service (adb=on).",
+      "layer": "extra",
+      "applies": {"firmware": ["any"]},
+      "value": {"kind": "switch", "default": "off"},
+      "read": {"setting": "fake_shaper"},
+      "apply": {"setting": "fake_shaper"},
+      "undo": {"setting": "fake_shaper", "value": "off"},
+      "after": "klipper-restart",
+      "speedup": true
     }
   ],
   "presets": {

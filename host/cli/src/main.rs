@@ -150,6 +150,10 @@ const USAGE: &str = "usage: scribbler <command>
                                      next start), heat_soak=on|off (SimpleAF: SET_PIN PIN=Bed_Warp_Stabilisation, now and
                                      each time Klipper becomes ready), skip_bed_mesh=on|off (saved; using a flat profile at
                                      every print start needs the printer agent - step 2 - so it is not applied yet).
+                                     fake_shaper=on|off (Instant input shaping, less faithful: SHAPER_CALIBRATE and
+                                     TEST_RESONANCES end at once with the result recorded on this emulated printer - a
+                                     Klipper extra of scribbler's put in through adb while on, taken out when off;
+                                     Klipper restarts by itself to load it, when idle; needs adb=on).
                                      print=..., hardware=...: a preset dial, as at create
   tweak ID --prepare skip_bed_mesh   store the flat bed mesh profile (G28 if needed, BED_MESH_CALIBRATE, BED_MESH_PROFILE
                                      SAVE=flat): staged for a Klipper restart, as SAVE_CONFIG writes it into printer.cfg

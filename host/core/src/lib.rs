@@ -32,6 +32,7 @@ pub mod flashforge;
 pub mod hardware_mods;
 pub mod hw;
 pub mod ingenic;
+pub mod instant;
 pub mod jsonfmt;
 /// Replaying an ext4 journal (the `ext4fs` crate's).
 pub use ext4fs::jbd2;
