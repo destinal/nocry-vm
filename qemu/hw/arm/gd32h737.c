@@ -990,9 +990,12 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
          * memory at 0x1FF00000 (GD32H737 datasheet Rev1.9, Table 2-2; 128 KiB is our choice),
          * read only - its factory boot loader is not modelled (0xff), but the temperature
          * sensor's factory calibration is in it at 0x1FF0F7C0/C2 (datasheet 4.18, Table 4-49:
-         * the converter's reading at 25 C and at -40 C, 12 bits of 3.3 V).  1650 and 1100 are
-         * values chosen here - plausible, different, within 12 bits - not FlashForge's or a
-         * real chip's.  Kalico's temperature_mcu reads them for its slope (both the same: a
+         * the converter's reading at 25 C and at -40 C, 12 bits of 3.3 V).  819 and 671 are the
+         * datasheet's typical sensor (4.18, Table 4-48: 0.66 V at 25 C, 1.84 mV more a degree)
+         * put into those words - a chip's own are measured at the factory and differ a little;
+         * these are not FlashForge's or a real chip's.  The board's reading of the sensor
+         * (printer_boards.c, chip_heat) follows the same line, so Klipper reads the modelled
+         * chip temperature.  Kalico's temperature_mcu reads them for its slope (both the same: a
          * division by zero; nothing there: the firmware's bus fault, which
          * c5_mainboardgd_fault.c reports).
          */
@@ -1002,8 +1005,8 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
         memory_region_add_subregion(&s->mem, SYSMEM_BASE, &h->sysmem);
         sys = memory_region_get_ram_ptr(&h->sysmem);
         memset(sys, 0xff, SYSMEM_SIZE);
-        stw_le_p(sys + 0xf7c0, 1650);
-        stw_le_p(sys + 0xf7c2, 1100);
+        stw_le_p(sys + 0xf7c0, 819);    /* 0.66 V of 3.3 V, 12 bits */
+        stw_le_p(sys + 0xf7c2, 671);    /* 0.66 V - 65 * 1.84 mV = 0.5404 V */
     }
     memory_region_init_ram(&h->dtcm, NULL, n_dtcm, DTCM_SIZE, &error_fatal);
     memory_region_add_subregion(&s->mem, DTCM_BASE, &h->dtcm);

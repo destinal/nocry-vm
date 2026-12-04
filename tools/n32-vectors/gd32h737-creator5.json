@@ -14,20 +14,20 @@
  "cases": [
   {
    "id": "calibration-words",
-   "about": "system memory at 0x1FF00000 (128 KiB, read only, 0xFF where nothing is defined): the temperature sensor's factory calibration half-words at 0x1FF0F7C0 = 1650 and 0x1FF0F7C2 = 1100; a write changes nothing",
-   "source": "GD32H737 datasheet Rev1.9, 4.18 Table 4-49 (calibration addresses), Table 2-2 (system memory base; the 128 KiB size is a choice); values: chosen, not a real chip's",
+   "about": "system memory at 0x1FF00000 (128 KiB, read only, 0xFF where nothing is defined): the temperature sensor's factory calibration half-words at 0x1FF0F7C0 = 819 and 0x1FF0F7C2 = 671; a write changes nothing",
+   "source": "GD32H737 datasheet Rev1.9, 4.18 Table 4-49 (calibration addresses), Table 2-2 (system memory base; the 128 KiB size is a choice); values: the typical sensor of Table 4-48 (0.66 V at 25 C, +1.84 mV/C) as 12 bits of 3.3 V, not a real chip's",
    "steps": [
     [
      "r",
      2,
      535885760,
-     1650
+     819
     ],
     [
      "r",
      2,
      535885762,
-     1100
+     671
     ],
     [
      "r",
@@ -45,7 +45,7 @@
      "r",
      2,
      535885760,
-     1650
+     819
     ]
    ]
   },

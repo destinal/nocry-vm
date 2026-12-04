@@ -394,12 +394,13 @@ def h737():
     return {"suite": "GD32H737 on the Creator 5's mainboard", "desc": c5, "cases": [
         {"id": "calibration-words",
          "about": "system memory at 0x1FF00000 (128 KiB, read only, 0xFF where nothing is defined): the temperature "
-                  "sensor's factory calibration half-words at 0x1FF0F7C0 = 1650 and 0x1FF0F7C2 = 1100; a write "
+                  "sensor's factory calibration half-words at 0x1FF0F7C0 = 819 and 0x1FF0F7C2 = 671; a write "
                   "changes nothing",
          "source": "GD32H737 datasheet Rev1.9, 4.18 Table 4-49 (calibration addresses), Table 2-2 (system memory base; "
-                   "the 128 KiB size is a choice); values: chosen, not a real chip's",
-         "steps": [["r", 2, 0x1ff0f7c0, 1650], ["r", 2, 0x1ff0f7c2, 1100], ["r", 4, 0x1ff00000, 0xffffffff],
-                   ["w", 2, 0x1ff0f7c0, 0], ["r", 2, 0x1ff0f7c0, 1650]]},
+                   "the 128 KiB size is a choice); values: the typical sensor of Table 4-48 (0.66 V at 25 C, "
+                   "+1.84 mV/C) as 12 bits of 3.3 V, not a real chip's",
+         "steps": [["r", 2, 0x1ff0f7c0, 819], ["r", 2, 0x1ff0f7c2, 671], ["r", 4, 0x1ff00000, 0xffffffff],
+                   ["w", 2, 0x1ff0f7c0, 0], ["r", 2, 0x1ff0f7c0, 819]]},
         {"id": "rstsck-irc32k-ready",
          "about": "RCU_RSTSCK (0x58024474): IRC32KSTB (bit 1) shows IRC32KEN (bit 0)",
          "source": "GD32H7xx firmware library gd32h7xx_rcu.h (RCU_RSTSCK at RCU + 0x74, IRC32KEN bit 0, IRC32KSTB bit 1)",
