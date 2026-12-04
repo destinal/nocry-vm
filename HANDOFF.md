@@ -10003,3 +10003,59 @@ speed-ups - nothing heated, homed or printed):
 
 Commits: 6ce558a (DWC2), 079c009 (identity=flashforge), 0265fd1 (the board's USB layout),
 3eb6d5e (the built-in camera, port 8080), and this section.
+
+## The Creator 5's own Wi-Fi: an RTL8821CU on USB (2026-12-04)
+
+Commits 6483082 (the module), 9e8b623 (the launcher: Wi-Fi by default). Scratch:
+~/scribbler-work/c5wifi-job/ (qemu-src + qbuild: a private tree at HEAD and its build; qbin/: a
+wrapper emulator dir for SCRIBBLER_QEMU; bin/qmp.py: screenshots and taps through the board's
+QMP; shots/; dl/: Realtek's public 8821cu source (morrownr/8821cu-20210916, v5.12.0.4) and
+GrumpyScreen's, read for the protocol and the screen; fw/: the printer's 8821cu.ko, v5.15.9.5).
+
+- **The module** (`qemu/hw/misc/scribbler_rtl8821cu.c`, device `rtl8821cu`, 0bda:c811 - which
+  identity a Creator 5's module has is not known): bulk in 4, bulk out 5-7, registers by vendor
+  request 0x05. Modelled at the level the printer's own 8821cu.ko (halmac) talks to it: power
+  (0x05/0x06, 0x100 = 0xea when off), the efuse at 0x30 (a made-up map: 0x8129, rfe 0, no BT,
+  the adapter's MAC without the local bit), the firmware download (reserved-page packets of
+  queue 0x10 -> 0x204 bit 15; the copy engine 0x1208 done, check sums right; 0x80 = 0xc078 when
+  0x03 bit 2 releases the CPU), the hidden report (0x1a0: 0xfd -> 0x19 + 13 bytes, hci type 2,
+  1 antenna, 11ac), command packets (queue 0x13; their 48-byte description has offset 0) kept in
+  a 64 KiB transmit buffer readable through 0x8000-0x8fff with the page in 0x140 (halmac reads the
+  general info back: "h2cq compare" otherwise), a C2H "done" (sub 0x01) for every command with
+  the ack bit (the firmware IQK, sub-command 0x0e: 4 s timeouts otherwise), IQK engine 0x1b00 ->
+  RF 0x08 = 0x12345/0x1a3b5, CLM/NHM (0x994 -> 0xfa6/0xfb6 bit 0), queue pages free (0x230-0x243),
+  RF write 0xc90 / read 0x2800 + 4 x reg (channel from RF 0x18), CCX "sent" for frames with
+  SPE_RPT. The air is the RTL8189FS model's in form: scribbler_wifi_ap.c's two networks,
+  beacons at 102.4 ms on the tuned channel, probe/auth/assoc answers, WPA2 handshake, CCMP
+  frames the driver encrypts itself at first decrypted, data bridged to the -netdev.
+  SCRIBBLER_WIFI_DEBUG=1 frames and events, 2 register writes, 3 reads. Not in saved states.
+- **The launcher**: boards.json creator5 networks.wifi = `rtl8821cu,bus=usb-bus.1,port=1` (the
+  second DWC2's one port) with the printer's forwards and adb on it; both models default to
+  "wifi"; "ethernet" (usb-net at 1.7) stays a setting and printers that have it keep their
+  command line. create (network wifi) writes usershare /wifi/wpa_supplicant.conf (=
+  /usr/prog/wifi on the printer, where OpenCreator's firmwareExe starts wpa_supplicant from -
+  only when the file names a network) joining the OPEN "scribbler-open": no password written;
+  "scribbler" is joined on the screen. An image's own file with networks is kept.
+- **SEEN** (no speed-ups; my emulator build, not installed): (1) test-c5wifi (create from
+  pr1/c5pub/img/c5-emmc-oc-installed.img, chips pr1/ocfw, adb=on; the module added by my wrapper
+  while developing): wlan0, `wpa_cli scan_results` lists scribbler [WPA2-PSK-CCMP] -48 and
+  scribbler-open -40; open and WPA2 joins, DHCP, ping; Moonraker over a forward on the Wi-Fi
+  netdev; a wrong password refused (key agreement -1, deauth); GrumpyScreen's Network tab lists
+  both (tick and address on the joined one) and joined "scribbler" with the password typed on
+  its keyboard (shots/g03-g05). (2) test-c5wifi-new made by the new create (default wifi):
+  joins scribbler-open from the first start, adb and Moonraker over Wi-Fi, Klipper ready, no
+  usb0; 4.3 MB uploaded and downloaded through Moonraker, md5 equal (~0.5 MB/s with frame
+  logging on). K1C regression: k1c-stock copy, the same Wi-Fi/USB view from the guest with my
+  build and the installed one. qemu-system-arm builds with the file (T113 has the AP too).
+- **The screen**: a network not yet saved opens the password dialog only on a LONG press
+  (GrumpyScreen: "New networks require a long press"); a short tap selects a saved one. Taps
+  through QMP need ~0.2-0.3 s; OpenCreator's welcome wizard comes up over the Network tab once.
+- **Left**: install (the shared tree needs the meson line - build.sh adds it - and a mipsel
+  rebuild; until then a Creator 5 on "wifi" fails to start with the installed emulator: unknown
+  device rtl8821cu); FlashForge's stock firmwareExe joining from its own screen (no stock image
+  here: where it keeps networks is not known - join_wifi writes only OpenCreator's place); the
+  real module's USB identity and efuse; PB07 (driver.sh's power_on=, which this module build
+  ignores) not wired to the device's presence; x2000.c's comment still says the dongle is not
+  modelled (the buzzer job holds that file); the debugfs-on-a-journalled-image trap: writing
+  usershare by hand while its journal needs recovery got undone at the next boot (the launcher's
+  disk::Fs settles the journal first - use it, not raw debugfs).
