@@ -9871,3 +9871,135 @@ are judged from photos; no glass; the Pro's chamber heater, fans, LED strip and 
 drawn; where the Pro's own camera is is unknown (attachments.json has no Creator 5 place). The
 window's U1 hands (main.cpp makes them for any printer with docks) show on a Creator 5 too - not
 looked at. The installed launcher shows these looks from its next build.
+
+## The Creator 5's USB with its hub, and its own camera (2026-12-04)
+
+Work files (not in the repo): ~/scribbler-work/c5cam-job/ - qemu-src/ (a private copy of the
+shared QEMU tree, with this fix), qbuild/ (its mipsel build), qbin/ (a wrapper: SCRIBBLER_QEMU),
+target/ and gui-build/ (private CLI and window), logs/ (boot logs before and after), shots/
+(snapshots, the timelapse frame, renders of candidate camera places), dl/ (a review's camera
+picture, for the place), bin/shot.py (headless Chrome screenshot over CDP).
+
+**The hub fault was not the hub.** QEMU's hcd-dwc2.c keeps the interrupt line's last level in a
+function-level `static int oldlevel` (`dwc2_update_irq`) - one variable for every DWC2 of the
+machine. Upstream never has two; the X2600 has two (the OTG at 0x13500000, the second host at
+0x13540000). With one controller's line up, the other's raise compares equal and is dropped; a
+lower for one zeroes the cache while the other's line is still up. A controller's interrupt then
+waits until something else updates it, and the guest's URBs time out. How it showed:
+- the debug job's run (pr1/c5pub/runs/live2, t725): the board's hub busy on the first controller,
+  usb-net on the second (QEMU's own search puts an unbusied `-device usb-net` on the LAST USB bus
+  made): `cdc_ether: probe of 2-1.1:1.0 failed with error -145` - load-dependent, so usb-hub=none
+  (first controller idle, its root hub suspended) hid it;
+- this job, the installed emulator, a camera behind the hub and the network on the second
+  controller: `uvcvideo: Failed to set UVC probe control : -145 (exp. 34)` twice, ustreamer
+  "Device select() timeout" / "Can't set device format: Input/output error"
+  (c5cam-job/logs/before-installed-dmesg.txt).
+- K1 family: one DWC2, never met. QEMU's "usbnet: failed control transaction: request 0x8006
+  value 0x600" in pad.err is the device-qualifier request a full-speed device stalls: harmless.
+
+**Fix** (6ce558a; patches/qemu-11.1.3.patch, hcd-dwc2.c section only): the level kept per controller in
+the patch's DWC2Extra side table (`irq_level`, reached by `dwc2_irq_level()`; no header change).
+Candidate for upstream: ~/scribbler-work/src/qemu-upstream-shortlist.md item 11.
+
+**The Creator 5's USB layout now** (boards.json "creator5"; runner passes no machine option):
+- usb-bus.0 = the OTG (13500000): the board's USB 2.0 hub (scribbler-usb2-hub, 7 ports) at root
+  port 1, as on the K1 family. Behind it: usb-net pinned at port 1.7 (`"device":
+  "usb-net,bus=usb-bus.0,port=1.7"`; guest 1-1.7, full speed through the hub's TT), the camera
+  at the first free port (1-1.1, high speed), sticks and attachments at 1.2-1.6
+  ("usb": {"hub": "usb2", "stick": {"bus": "usb-bus.0"}}).
+- usb-bus.1 = the second host (13540000): empty - the real board's Wi-Fi dongle's (the Wi-Fi job
+  puts rtl8821cu at port 1; anything there without port=1 gets QEMU's full-speed auto hub).
+- `set ID usb_hub=usb1|none` still overrides.
+
+**The camera** (FlashForge's "x1226" module):
+- What FlashForge's software looks for, read from the C5 Pro firmware archive (facts only,
+  nothing copied): run.sh's camera update finds the /dev/video* whose v4l2 name is exactly
+  "Integrated Camera: Integrated C" (uvcvideo: product ": " iFunction, cut at 31 characters) and
+  calls V4L2_FWUpdate_mips -V 1226 with x1226.bin (the line is commented out in that release);
+  firmwareExe accepts cameras named "Integrated Camera", "LHGX Camera", "SNAP U2", "U0AS01A-0",
+  streams /?action=stream on :8080. The updater's fallback is the Sunplus mask ROM 1bcf:0b12: a
+  Sunplus design. The module's own VID:PID was not found published (no lsusb of a Creator 5).
+  OpenCreator's 30-camera.sh takes /dev/video0 as it is (no name or id check): mjpg_streamer
+  (FlashForge's /usr/prog/mjpg-streamer) or ustreamer (camera.conf), 1280x720 at 30, port 8080.
+- `identity=flashforge` (scribbler_uvc.c): product and function string "Integrated Camera", so
+  the guest's name is "Integrated Camera: Integrated C"; id stays 1d6b:0102.
+- Its place (attachments.json "places" "flashforge-creator5" and "-pro"): pos -25,20,45 look
+  298,150,0 fov 55, fps 30, identity flashforge, "builtin": low on the frame's front left,
+  looking across the bed at the docked heads on the right wall. Judged from a review's camera
+  picture (antonmansson.com, "Creator 5 Pro 720p camera view during a print": the carriage's head
+  near and big, the docks' couplings behind it, the plate seen nearly flat) beside renders of
+  three candidate places (shots/places-abc.jpg, snap1.jpg); no photo of the mount itself was
+  found. Both models: FlashForge's wiki intro (Creator 5 / 5 Pro) and the spare part "camera
+  module for Creator 5 series" (FlashForge part 20006131001, fits both).
+- `create` of a Creator 5 (Pro) stores the camera ("cam") in machine.json (`webcam::builtin`); an
+  existing printer gets it with `scribbler attach ID webcam` (the place's defaults); `detach ID
+  cam` takes it out. `settings()` now also takes "identity" from the model's place.
+- Port 8080 (the camera streamers' port: K1 stock mjpg_streamer, SimpleAF-less set-ups,
+  OpenCreator) is forwarded for every printer with a network: machine.rs MORE_GUEST_PORTS +
+  CAMERA_GUEST_PORT, status net_more "8080" (allocated at the next start; not a web page in
+  services). OpenCreator writes `http://<printer IP>:8080/...` into Moonraker's default camera
+  (20-msmr.sh point_cameras) - 10.0.2.15 behind the emulator's NAT, which this computer cannot
+  reach; the /webcam/ nginx location redirects to $host:8080. In Fluidd add a camera at
+  http://127.0.0.1:PORT/stream (+ /snapshot).
+- CLI help, `attach` help line, the window's camera dialog (a third identity), README.
+
+**SEEN** (my emulator build: the shared tree's copy + this fix, by SCRIBBLER_QEMU; my CLI and
+window builds; printers on CPUs 12-19, the view window on the desktop; host load 18-31; no
+speed-ups - nothing heated, homed or printed):
+- Before, the installed emulator (no fix), a Creator 5 Pro from pr1/c5pub/img/c5-emmc-oc-installed.img
+  chips=pr1/ocfw adb=on, hub usb2, camera behind it, usb-net on the second controller:
+  uvcvideo probe control -145 twice, ustreamer I/O errors (logs/before-installed-*).
+- After, my build: the same printer and setting: no -145, ustreamer online (15 fps then)
+  while 15 MB went over the network (an adb read of 16 MB, cut by my 120 s timeout; slow: ~0.13 MB/s). Then a fresh printer by `create` (camera plugged in by
+  create) in the final layout: 1-1 hub (480), 1-1.1 "Integrated Camera" (480), 1-1.7 usb-net
+  (12) -> cdc_ether usb0 10.0.2.15, adb, Klipper ready via Moonraker; v4l2 name "Integrated
+  Camera: Integrated C" on /dev/video0 (logs/final-boot.txt). OpenCreator: camera.conf set to
+  `streamer: ustreamer` and an empty /usr/prog/mjpg-streamer made (see Left), stopped and started:
+  30-camera.sh downloaded its pinned ustreamer (SHA-256 checked by the script) and streams
+  1280x720, captured 30 fps; from this computer through net_more 8080: /state, /snapshot and
+  ?action=snapshot (1280x720 JPEG of the chamber: head in front, the four docks behind -
+  shots/snap1.jpg, final-snap.jpg), /stream (multipart). Moonraker's timelapse (enabled over its
+  API) TIMELAPSE_TAKE_FRAME -> frames/frame000001.jpg, 1280x720 (shots/timelapse-frame000001.jpg).
+  `detach` and `attach ID webcam` (the place's defaults: flashforge, 30 fps) on the running
+  printer: unplugged, plugged in again, ustreamer took it up again. Guest's streamer stopped ->
+  `attach ID`: "not streaming: nothing reads it, nothing is drawn", no renderer process.
+  A still chamber: 10167 frames asked, 345 drawn, 9822 "unchanged".
+- Cost (board emulator, % of a core, 15 s, idle printer, noisy host): streaming 30 fps 113,
+  camera detached 107.5; renderer 1.9 (GPU).
+- Fluidd (headless Chrome over CDP on 127.0.0.1:net_port, bin/shot.py): the dashboard with
+  Moonraker; OpenCreator's default camera "error"/"disconnected" (http://10.0.2.15:8080); a
+  camera added through Moonraker's webcams API at http://127.0.0.1:8719/stream listed, "fps: 01",
+  but its picture was not seen in the screenshot ("disconnected"). Likely ustreamer's
+  --drop-same-frames=30 (OpenCreator's): our still scene sends byte-identical frames, so about one
+  a second goes out (a real sensor's noise never repeats a frame); not looked into further.
+- K1C regression (from k1c-simpleaf, my build): webcam (generic) and a 50 MB folder stick behind
+  the board's hub: 1-1.1 stick 480, 1-1.2 camera 480, sha256 equal, SimpleAF's ustreamer through
+  nginx /webcam/?action=snapshot 1280x720 JPEG, camera streaming 15 fps. Deleted afterwards.
+- Port forwarding: a printer made by the previous CLI (net_port 8461, 4409 8733, 22 8734) started
+  by this one keeps them and gains 8080 8735; every printer's ports listed after: no two alike.
+- Checks: cargo test (218 + 15 + 7 + 2 + 2), `cargo check --target x86_64-pc-windows-gnu` clean,
+  the camera's stand-alone test, the window built (private), the patch applies to pristine
+  11.1.3 and differs from HEAD's in the hcd-dwc2.c section only. describe-all not run (cfg.rs,
+  hw.rs and the models untouched). Only qemu-system-mipsel built. Nothing installed.
+
+**Left / mind**
+- **Install together**: the launcher with these commits starts a Creator 5 with the hub and
+  usb-net behind it; with an emulator without the DWC2 fix that layout still works (the second
+  controller is idle), but the Wi-Fi dongle on the second controller will need the fix. The
+  shared tree's hw/usb/hcd-dwc2.c needs the patch's new section before its next build (my
+  copy: ~/scribbler-work/c5cam-job/qemu-src/hw/usb/hcd-dwc2.c; same base as the shared tree's).
+- **The owner's creator5-pro**: after the install, `scribbler attach creator5-pro webcam`
+  (while off, or hot-plugged while running) then stop and start it whole (the board's hub and
+  usb-net's new place come only with a start). Its image, like pr1/c5pub's, has no
+  FlashForge /usr/prog/mjpg-streamer: OpenCreator's 30-camera.sh `cd`s there first and ends
+  when it is missing - even with ustreamer chosen. On those images: `mkdir -p
+  /usr/prog/mjpg-streamer` and `streamer: ustreamer` in the config folder's camera.conf, then a
+  restart (ustreamer is fetched from GitHub by the script; the emulator's network reaches it).
+  A printer from a whole FlashForge eMMC has the folder.
+- The camera's place is judged from one picture; correct attachments.json with a photo of the
+  mount. The real module's VID:PID: an lsusb of a Creator 5 would settle it.
+- OpenCreator's default camera URL (the printer's address) cannot work behind the emulator's
+  NAT; Fluidd needs a camera at the forwarded port (README).
+
+Commits: 6ce558a (DWC2), 079c009 (identity=flashforge), 0265fd1 (the board's USB layout),
+3eb6d5e (the built-in camera, port 8080), and this section.
