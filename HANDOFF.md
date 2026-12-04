@@ -10953,3 +10953,89 @@ x86_64-pc-windows-gnu`. Printers (stopped, kept): test-ck1c (stock, usb_composit
 test-ck1c-saf (from k1c-simpleaf, on), test-ck1max-saf (from saf-k1-max, on), test-cke (from
 ke-stock). Work files: ~/scribbler-work/compk1-job (bin/measure.sh, cycle.sh, camgap.py - HMP, not
 QMP, which takes one client and the launcher needs it -, tap.py; gaps/, shots/).
+
+## Simulated chips on the K1 family's CFS-C line: prtouch_v3 (2026-12-04)
+
+Work folder ~/scribbler-work/src/simchip3-work (NOTES.txt; qbuild/ a private arm build on the
+shared vm/qemu tree, `s` = the installed CLI on CPUs 0-4 with SCRIBBLER_QEMU=qemu/; an/decode.py,
+bin/pr3check.py - the touch rule on recorded records -, bin/pr3step.py, bin/layers.py,
+bin/kgc.sh / kq.sh - G-code / a status query to Klipper's socket over our adb, for a printer
+without a network; fwdis/ the mcu0_120 disassembly; runs/ the tap logs and results - the
+firmware's own words, not for the repo).
+
+**What prtouch_v3 is on this line** (the chip files mcu0_120_G32 / noz0_120_G30 / bed0_110_G21,
+X2000E_V1.1.0.27.20260703; learnt from their command tables, handlers and the bed chip's
+main-loop probe task, from Creality's prtouch_v3_wrapper bytecode, from the Hi's notes
+hi-prtouch-v3.md - the same code; nothing copied): Z homes on an ordinary end switch on the
+mainboard's swap pin (!PC10), the bed chip pulls its swap pin (PB1) low when one of its four
+HX711 gauges says "touched", the mainboard chip records the Z stepper's position every
+aqc_tick (6 ms) and once more at the touch. Per reading: high pass over a line of 21 fed from
+the reading 43 back, trim, low pass, then the rule (a[2..4] of the newest five >= 9000 / 9500 /
+10000 here, rising, the third newest the largest of the record), only from the 64th reading.
+Records of 64 (raw, filtered, clocks) are read afterwards in packed messages (count, two bits of
+length per value, differences in 1-4 bytes; ~41 bytes a message, the one over included; the last
+message says one more than it holds - the firmware's own). Every reading clears "which gauge
+touched", so a touch is lost when another gauge's reading falls in the same pass.
+
+**Built, committed** 9cb0df9 and b34a7be (the follow-up below; simchips::PROVEN += k1c-cfsc,
+k1max-cfsc): klipper_sim_prtouch3.c.inc (both halves, the packing, motor_music's
+set_step_pin_num / add_step_motor / control_step_freq - taken, the tunes not played - and
+get_time_us, answered in the command's own form); this line's "Timer too close waketime = %u,
+timer_read_time = %u" (printed, not a stop) recognised. test_prtouch3: the packing byte for byte
+against a recorded message, the rule. Replay of a recorded emulated G28 + 7x7 mesh into the
+engine: as many of each prtouch message (ack 67, resault_prtouch_pres 2070, resault_prtouch_step
+270).
+
+Follow-up: the simulated gauges all convert at the same rate and are all ready at a probing's
+start, so they were read in one pass and stayed in step: a touch by one was cleared by the next
+gauge's reading ("which gauge" 0 in 92 of 143 probes, the probe thrown out and repeated up to 5
+times, 6 points 0.23 low). Their first readings are now taken a quarter of a conversion apart
+(as independent converters drift apart on a real bed): 0 lost in 55.
+
+**SEEN, K1 Max (CFS-C firmware)**, printer test-k1max-cfsc from golden k1max-cfsc-stock (fast
+heating for the prints only; no speed-up in homing / meshing):
+
+| | emulated | simulated |
+|---|---|---|
+| Klipper ready | yes | yes (all three simulated) |
+| G28: carriage Z where Klipper says 5 | 5.039 | 5.041 (5.010 another time) |
+| G28 bst_zoft (2nd home) | 0.250 | 0.259 / 0.260 |
+| 7x7 mesh (5..295), stock BED_MESH_CALIBRATE | -0.124..0.067, 30 min | -0.025..0.051, 7 min, 55 probes |
+| square, 3 layers | complete, E 50.48, layers 0.28/0.48/0.68 | complete, E 50.48, layers 0.27/0.47/0.67 |
+| extrusion extents | x 90.19-125.20, y 89.80-124.80 | the same |
+
+**SEEN, K1C (CFS-C firmware)**, fresh printer test-k1c-cfsc (create k1c-cfsc adb=on shell=on,
+chips=simulated, fast_heat for the print, first-start pages not done, no network - G-code over adb
+to Klipper's socket, bin/kgc.sh): Klipper ready on the first start (the chip printed "Timer too
+close" 4 times at the configuration under host load and went on, as the firmware does); G28
+(carriage Z 5.043 for 5); 7x7 mesh (10..210) -0.058..0.018 in 280 s, 55 probes, none lost; the
+square complete, E 50.48, layers 0.20/0.40/0.60, x 90.20-125.21. Emulated K1C CFS-C: as
+k1c-cfsc.md (self-check, a print) - not re-run here.
+
+**Found on the way** (told main):
+- On test-k1max-cfsc (from k1max-cfsc-stock), at 3 of 5 starts klippy hung in check_fw
+  "Resetting MCU..." (futex; not one byte on any chip line), emulated and simulated alike;
+  `/usr/apps/etc/init.d/CS55klipper_service restart` over adb gets it going at once.
+  `scribbler wait ready` meanwhile said "ready (via creality)" - Creality's service's stale word.
+- run-test on this printer: "refused - Moonraker refused it (411)" at the upload. adb push +
+  SDCARD_PRINT_FILE works.
+- After a print Creality's firmware resets the chips and restarts Klipper; once (emulated) that
+  restart died in serialhdl ("initializer for ctype 'struct serialqueue *' ... NoneType").
+
+**Left**:
+1. BTT Eddy simulated (part 2 of the brief) - not started. Needs: the .uf2 flattened to a flash
+   image for the dictionary and the USB descriptor table (RP2040 flash at 0x10000000;
+   klipper_sim_usb.c.inc's KU_FLASH is 0x08000000); the RP2040's serial number as the emulated
+   chip makes it (E6614104032B...); an I2C + LDC1612 model in the engine (config_i2c, i2c_write,
+   i2c_read; query_ldc1612 / ldc1612_setup_home / query_ldc1612_home_state for SimpleAF's
+   btteddy - probe_eddy_current -, and the *_ng commands for eddy-ng) on a board hook that reads
+   the World's height under the coil (probe_attached.c.inc's eddy kind has it); can_simulate for
+   family rp2040 on USB; attach's chip start with sim=. Golden eddy-k1c-btteddy has btteddy
+   (not eddy-ng) calibrated.
+2. The meshes above (K1 Max's third, the K1C's) ran on my build of the working tree of ~15:18,
+   probably with the Creator 5 job's uncommitted endstop_query_state fix in it: check again once
+   that is committed.
+
+Checks: KLIPPER_SIM_TEST 209 / 0 failed and PRINTER_BOARDS_TEST 96 / 0 on both committed trees;
+cargo test simchips on b34a7be's tree. Printers of mine, stopped and kept: test-k1max-cfsc
+(chips=simulated, fast_heat=on), test-k1c-cfsc (chips=simulated, fast_heat=on, no network).
