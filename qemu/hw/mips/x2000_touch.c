@@ -158,10 +158,11 @@ void x2000_ns2009_init(X2000State *m, I2CBus *bus)
  * The K1's touch chip: a Goodix GT9xx (capacitive, up to two fingers used) at address 0x14
  * of I2C4, its interrupt line on PA03 (Creality's gt9xx_touch.sh: gtp_irq_gpio=PA03,
  * gtp_reset_gpio=PA00, a 480 x 800 panel).  The Creator 5 has one too, at I2C0 with its line
- * on PC07 (FlashForge's gt9xx_touch.sh), reporting 800 x 480: the frame of the picture as it is
- * seen, the panel's own 480 x 800 turned.  A chip whose frame is wider than high is taken to
- * report in the window's frame, whatever the window's turn (approximate: not yet checked
- * against the Creator 5's interface).
+ * on PC07 (FlashForge's gt9xx_touch.sh, 800 x 480 in its module's options).  It reports in the
+ * panel's own 480 x 800 frame, turned with the window as the K1's: GrumpyScreen turns the points
+ * with the picture, and in the window's 800 x 480 frame no tap landed (x2600.c).  A chip whose
+ * frame is wider than high would be taken to report in the window's frame, whatever the
+ * window's turn (no board has one now).
  *
  * Registers have 16-bit addresses, sent high byte first; reads and writes run on from
  * there.  0x8047..0x80ff is the configuration (version, panel size, number of touches, which
