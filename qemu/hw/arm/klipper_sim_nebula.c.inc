@@ -12,7 +12,9 @@
  *   - "touched", an input at a time, on the record of the last 32 readings: turned over
  *     (4096 less each) when the last reading is below the first, smoothed as the gauges' are
  *     (new = k1 * reading + (1 - k1) * last), and touched when the last min_hold of them are
- *     all at or above max_hold.
+ *     all at or above max_hold;
+ *   - the record sent after a touch is the readings as tested, turned over where they were
+ *     (an emulated CR-10 SE's first probing after homing sends 4096s); its buf_cnt is 0.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -69,4 +71,22 @@ static int ks_pres_adc_touched(KsObj *o)
         }
     }
     return n;
+}
+
+/* after a touch: the record as it was tested - turned over where it fell (the firmware sends it so) */
+static void ks_pres_adc_settle(KsObj *o)
+{
+    int ch, i, len = o->u.pres.ring_n < KS_PR_RING ? o->u.pres.ring_n : KS_PR_RING;
+    int first = (o->u.pres.ring_n - len) % KS_PR_RING, last = (o->u.pres.ring_n - 1) % KS_PR_RING;
+
+    for (ch = 0; ch < o->u.pres.n && len > 0; ch++) {
+        if (o->u.pres.ring[last][ch] < (len == KS_PR_RING ? o->u.pres.ring[first][ch] : 0)) {
+            for (i = 0; i < len; i++) {
+                int32_t *v = &o->u.pres.ring[(o->u.pres.ring_n - len + i) % KS_PR_RING][ch];
+
+                *v = 4096 - *v;
+            }
+        }
+    }
+    o->u.pres.buf_cnt = 0;
 }

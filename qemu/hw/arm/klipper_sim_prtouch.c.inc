@@ -184,6 +184,9 @@ static void ks_pres_event(KSim *k, KsTimer *tm)
     if ((o->u.pres.use_adc ? ks_pres_adc_touched(o) : ks_pres_touched(o)) >= (o->u.pres.need_cnt ? o->u.pres.need_cnt : 1)) {
         o->u.pres.run = false;
         o->u.pres.tri_time = ks_pr_tick(k, o->u.pres.tick_ticks);
+        if (o->u.pres.use_adc) {
+            ks_pres_adc_settle(o);         /* the record as it was tested (klipper_sim_nebula.c.inc) */
+        }
         ks_pres_swap(k, o, 1);
         /* the record goes out two readings a message, send_ms apart */
         o->u.pres.sending = true;
