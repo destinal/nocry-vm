@@ -45,7 +45,7 @@ struct KsPr3 {
         int32_t line[21];               /* the high pass's line */
         int32_t sum;
         uint32_t count;
-        uint64_t last_read;
+        uint64_t last_read, not_before;
     } ch[4];
     bool run;
     uint8_t cfg_regs, tftr, tri_chxs;
@@ -267,7 +267,8 @@ static void ks_pr3_event(KSim *k, KsTimer *tm)
         int32_t v;
 
         /* (no gauge read sooner than 6 ms after its last) */
-        if (k->now - p->ch[c].last_read < ks_us(k, 6000) || !k->hw.gauge(k->hw.opaque, p->ch[c].clk, p->ch[c].sdo, NULL)) {
+        if (k->now - p->ch[c].last_read < ks_us(k, 6000) || k->now < p->ch[c].not_before ||
+            !k->hw.gauge(k->hw.opaque, p->ch[c].clk, p->ch[c].sdo, NULL)) {
             continue;
         }
         k->hw.gauge(k->hw.opaque, p->ch[c].clk, p->ch[c].sdo, &v);
@@ -337,6 +338,17 @@ static void ks_start_prtouch_pres(KSim *k, const int64_t *a, const uint8_t *data
         p->ch[c].clk = clk;
         p->ch[c].sdo = sdo;
         p->ch[c].last_read = k->now;
+        /*
+         * The gauges' converters run each on its own clock, so their readings come at their own
+         * moments, and the firmware reads each as it is ready: rarely two in one pass of its main
+         * loop.  That matters - every reading clears the "which gauge touched" that Klipper asks
+         * for afterwards, so a touch by one gauge read in the same pass as another's reading that
+         * does not touch is lost (the probe is then thrown out and repeated).  The simulated
+         * converters keep the same rate and all four are ready at a probing's start: their first
+         * readings (6 ms after the start, as the firmware's) are taken a quarter of a conversion
+         * (80 a second) apart, and so are the rest.
+         */
+        p->ch[c].not_before = k->now + ks_us(k, 6000 + 3125.0 * c);
     }
     p->run = p->acq != 0;
     ks_pr3_swap(k, o, 1);

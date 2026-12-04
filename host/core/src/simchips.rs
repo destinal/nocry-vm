@@ -30,8 +30,9 @@ arrives late. A command it has no model of stops it with an error that names the
 /// dial's "Simulated" turns them on there. Elsewhere `chips=simulated` can be set by hand.
 /// (The Nebula Pad's two: 2026-12-04, from firmware 1.1.0.12 - the KE's one chip, the CR-10 SE's
 /// mainboard and tool head with its analogue probe.  The K1, K1 Max and K1 SE: 2026-12-04, the K1C's
-/// chip files - G28, a prtouch mesh and a print each.)
-const PROVEN: &[&str] = &["k1c", "k1", "k1-max", "k1-se", "ender3-v3-ke", "cr10-se"];
+/// chip files - G28, a prtouch mesh and a print each.  The K1C and K1 Max on the CFS-C line: 2026-12-04,
+/// firmware V1.1.0.27, prtouch_v3 - G28, a 7 x 7 mesh and a print each.)
+const PROVEN: &[&str] = &["k1c", "k1", "k1-max", "k1-se", "ender3-v3-ke", "cr10-se", "k1c-cfsc", "k1max-cfsc"];
 
 pub fn proven(model: &Value) -> bool {
     model["id"].as_str().is_some_and(|id| PROVEN.contains(&id))
