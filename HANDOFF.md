@@ -10252,3 +10252,57 @@ Kalico's set_next_step_dir / queue_step sequencing. A tap log of the emulated ch
 through the same G28 + G1 (the replay comparison, tools/simchip-replay.py) is the next tool.
 The stock K1C on simulated chips is not affected (its prints land where they should).
 scf-saf is stopped and kept (chips=simulated).
+
+## Simulated chips, second job, resumed: the CR-10 SE's homing with an emulated tool head; status names unwired thermistors (2026-12-05)
+
+Continues "Simulated chips, second job" above. Built from HEAD 2d81464 (v0.1.8), CPUs 5-9, load ~3.
+Commit: 6f05b8a - `status` "chips" entries gain "unwired_sensors" (each thermistor of printer.cfg on
+that chip that nothing simulated is on, the same line its emulator writes; `simchips::unwired_sensors`).
+
+**The CR-10 SE "mainboard simulated + tool head emulated" failure is not the swap line.** It is the
+emulated tool head's CR-Touch homing, which the all-emulated (stock) CR-10 SE shows the same way:
+G28 Z fails three times with "Communication timeout during homing z" (key21) before one passes,
+and Z_OFFSET_AUTO's CR-Touch probes fail ("Communication timeout during homing probe", then "No
+trigger on probe after full movement"). Yesterday's "the next piezo probe starts with the nozzle
+pressed" was the same: a late CR-Touch trigger let Z run on into the bed. The all-simulated
+printer and "mainboard emulated + tool head simulated" do not show it.
+What the taps show (rec/cr10-mixB2 in ~/scribbler-work/src/simchip2-work; tools/decode.py
+decodes a tap with a dictionary):
+- The host sends trsync_start + endstop_home to the tool head for a report_clock ~0.96 s of chip time
+  ahead; the chip's next words come 2.6 host seconds later. Its clock replies show that was 0.96 s
+  of chip time: the world was slowed ~2.7x meanwhile (nozzle.err: "Klipper late ...: a trsync
+  deadline was down to 0.0 ms away; time passed at down to 1/20 ...", also 1/18 for 2 s, 1/4.3 for
+  2 s). In chip time it answered on time: its trsync reports at report_clock, already triggered
+  (+46 us): the CR-Touch's signal reads "triggered" when the homing starts.
+- The simulated mainboard's trsync for Z had not reached its own report_clock when the host ended
+  the homing (trsync_trigger reason 3). No chip reported reason 2 (expiry).
+- So it is the host's view (Creality's Klipper) under the dynamic slow-down, together with a
+  CR-Touch that reads triggered at the start - on the EMULATED tool head only (the simulated one,
+  given the same control pulses, homes fine).
+- SCRIBBLER_VCPU_SLEEP=0 (7db274f's idle self-sleep off): the first G28 passed, Z_OFFSET_AUTO's
+  CR-Touch probes still failed - inconclusive.
+Leads for the next job, in order:
+(a) the CR-Touch control pulses as the emulated firmware times them (soft PWM, cycle 20 ms: 650 us
+    down, 1475 us up, 1160 touch mode, 2190 reset) against touch_control()'s width windows
+    (printer_boards.c, measured with gd32_cycles of the control pin's chip) - SCRIBBLER_WIRE_DEBUG
+    style logging of each measured width in touch_control would show whether "pin down" is missed
+    on the emulated chip, leaving the signal high in touch mode;
+(b) a run with lag_slow=1 set by hand (diagnosis only, not a default) to see whether the slow-down
+    episodes cause the host's timeout;
+(c) Creality's "Communication timeout during homing" (key21) comes from their Klipper's homing
+    code: find what it times (host clock vs chip reports) - klippy/mcu.py and homing.py of the
+    printer's own Klipper (read only).
+Prove a fix with the all-emulated CR-10 SE: G28 + Z_OFFSET_AUTO + a mesh at low load; then the
+K1C/KE/U1 unchanged (chip-check, a G28 each).
+
+**Still left from the list:**
+- (2) A clean emulated CR-10 SE recording (start, G28, Z_OFFSET_AUTO, a print) and its replay
+  (`tools/simchip-replay.py --all DIR` with tap-mcu.log, tap-nozzle.log and the two NAME-dict.json;
+  the dictionaries are in rec/cr10-emu) - blocked by the homing above; and the emulated CR-10 SE's
+  SHAPER_CALIBRATE AXIS=X to set beside the simulated one (mzv 53.6 Hz).
+- (3) "line_rate" on the nebula board (boards.json "nebula" has no "chips" block): not set. The
+  simulated CR-10 SE's sweep passed without it; try the emulated sweep with and without it.
+- (6) The K1 family on the CFS-C line (prtouch_v3) - not started.
+Printers: simcr10 (now chips=simulated + chip.nozzle=emulated, Wi-Fi saved, fast_heat=on), simke,
+chipswitch - stopped, kept. My emulator and CLI builds: ~/scribbler-work/src/simchip2-work/qrun and
+scribbler-cli (the `s` wrapper pins to CPUs 5-9).
