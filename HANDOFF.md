@@ -8980,8 +8980,10 @@ during the first steps, 7-13 later; **kept, switched off, for the resume - delet
   (load 9-13). This is the SV08's known failure on a busy host (models.json's "proven" for the
   SV08 names it under NOT yet), not the recipe's; the trsync job is on it. **Not yet seen: the probed mesh, the print.** The
   short print (square2.gcode: 2 layers of a 20 mm square, M190/M109, fast heating) was started by
-  run-test when the pause came - its result, if it ended, is in golden-more/sv08-proof2.out and
-  golden-more/sv08-proof/logs.
+  run-test when the pause came: 72 s into it (heating) the printer went off - launch.log: 'the
+  emulator of chip "extra_mcu" ended (exit status: 0) while the printer ran' at 00:32, the time of
+  the pause (most likely the pause stopping printers, not a fault; not looked into). run-test:
+  state "off". Logs: golden-more/sv08-proof2.out, golden-more/sv08-proof/logs.
 - Odd: moonraker-obico on Sovol's image reaches app.obico.io from the emulated printer (a
   one-time passcode appears in Klipper's messages every few seconds) - the printer's own service
   on the user-mode network, nothing of ours.
@@ -9186,52 +9188,106 @@ Regression: engine test 141 checks; PRINTER_BOARDS_TEST 66; cargo test green (af
 command-line test updates); `cargo check --target x86_64-pc-windows-gnu` clean; describe-all
 byte-identical (24 files; line_rate is in boards.json, not the description).
 
-## Golden printers for more models: sv08-stock made; paused for the merge (2026-12-04)
+## Simulated chips, second job: a switch per chip in the window; the Ender-3 V3 KE and CR-10 SE simulated; unwired thermistors (2026-12-03/04)
 
-Brief: recipes and golden printers for the models that have none, in this order: SV08, Ender-3 V3
-KE, CR-10 SE, the K2 family, then the SPARKX i7/i8 and the Ender-3 V4. Paused at a clean point
-when the owner stopped all jobs for a merge. Scratch, run outputs and the proof scripts:
-~/scribbler-work/src/golden-more/ (proof.sh / proof2.sh: G-code steps timed, then run-test).
-Made with the installed scribbler (host/target/release/scribbler, built 2026-12-03 23:32 = main
-about 6a97648); the recipe was loaded from `<work>/recipes/sv08-stock.json`, a copy of the committed one.
+Beside the simulated-chips follow-up (K1 family, Kalico). Work folder ~/scribbler-work/src/simchip2-work
+(rec/ recordings and logs, shots/, tools/decode.py - a tap log decoded with a dictionary -, the
+helper scripts s, kl, join.sh, pause.sh, mixtest.sh, fetch.sh, layers.py, the disassembly notes
+prtouch_cm3.dis). My printers: simke (KE) and simcr10 (CR-10 SE), both from firmware 1.1.0.12,
+shell+adb, Wi-Fi joined to scribbler-open through adb (wpa_cli; the first-start pages not done),
+fast_heat=on; kept, stopped. chipswitch (from k1c-stock) for the window's pictures.
 
-**Recipe sv08-stock** (host/core/recipes/sv08-stock.json; **not yet in recipe.rs SHIPPED** - add
-it and run `cargo test` (shipped_recipes_are_valid) when the merge is in): new printer with adb and
-shell, start, wait ready, Wi-Fi checked (`iw dev wlan0 link`: SSID scribbler), both chips'
-serials written into printer.cfg by Sovol's start script, the root file system grown (6.8G),
-/etc/board-release VERSION, G28, idle, stop. The SV08 has **no first-start pages and no
-self-check**: its knob LCD shows Klipper's status at once, Wi-Fi comes from the wifi.cfg stick,
-nothing on the printer asks anything. printer.cfg stays as Sovol ships it (no saved mesh;
-SAVE_CONFIG block has only `[probe] z_offset = 1.0`).
-- **SEEN: `golden make sv08-stock` 3m 32s** (start to Klipper ready 1m 54s, G28 1m 29s; host
-  load ~7-28, pinned to CPUs 0-7 with taskset, the printer shown in the launcher). Snapshot
-  **sv08-stock** kept. No speed-ups while made.
+**The switch per chip (9428c74).** The printer window's Tweaks tab has a "Controller chips"
+group: each chip (name, family, Klipper's name, firmware in the tooltip) with Emulated /
+Simulated, what it runs as now (a simulated one's state, commands, late commands, the error it
+stopped with, "simulated from the next start"), and greyed, why Simulated is not offered: no
+model of the chip's kind, not on a serial port, no firmware file, no Klipper dictionary in it
+(the dictionary look is cached per file), or simulated chips not tried on the model yet (then
+`scribbler set ID chip.NAME=simulated` still works; a chip set so can always go back). A click
+is the setting chip.NAME (as `set`), taken at the next start, said in the group. The data is
+`simchips::window` in the Tweaks view ("chips"). hardware.json's per-chip "run" now follows a
+change of the settings at once (was: at the next start). The New printer dialog: its Hardware
+dial already maps to chips= on proven models (tweaks::expand) and lists "Controller chips" in
+Advanced; per chip is not possible there (no description before the first start).
+Pictures: shots/k1c-tweaks.png, k1c-bed-crop.png (bed switched by a click), ke-crop.png
+(greyed reason), ke-unmodelled-tweaks-crop.png (the error), ke-switch-emulated-crop.png.
 
-**Proof of sv08-stock** (printer gold-proof-sv08 from=sv08-stock, fast_heat=on; host load 22-33
-during the first steps, 7-13 later; **kept, switched off, for the resume - delete it when done**):
-- Klipper ready from the golden printer (start to ready not timed cleanly), G28 269 s (load ~30).
-- QUAD_GANTRY_LEVEL (Sovol's macro first heats the bed to 65 C and checks it): 0.7275 mm ->
-  0.0028 mm in one round; > 900 s wall under load 30 - `scribbler gcode` gave up waiting for
-  Moonraker's answer at 900 s, the command itself finished. G28 Z 117 s.
-- BED_MESH_CALIBRATE **failed** after a few points: "Communication timeout during homing probe"
-  (load 9-13). This is the SV08's known failure on a busy host (models.json's "proven" for the
-  SV08 names it under NOT yet), not the recipe's; the trsync job is on it. **Not yet seen: the probed mesh, the print.** The
-  short print (square2.gcode: 2 layers of a 20 mm square, M190/M109, fast heating) was started by
-  run-test when the pause came: 72 s into it (heating) the printer went off - launch.log: 'the
-  emulator of chip "extra_mcu" ended (exit status: 0) while the printer ran' at 00:32, the time of
-  the pause (most likely the pause stopping printers, not a fault; not looked into). run-test:
-  state "off". Logs: golden-more/sv08-proof2.out, golden-more/sv08-proof/logs.
-- Odd: moonraker-obico on Sovol's image reaches app.obico.io from the emulated printer (a
-  one-time passcode appears in Klipper's messages every few seconds) - the printer's own service
-  on the user-mode network, nothing of ours.
+**Unwired thermistors read as unplugged (f86b27c; owner's request).** See the commit: cfg.rs
+"unwired_sensors" (any thermistor sensor_pin on an input no part of the description uses, found
+by walking every key; only written when there is one - describe-all and describe-more
+byte-identical), board_adc_read 4095 for those and one line per pin on the chip's stderr. SEEN
+on simke with a [heater_generic test_heater] on PC0: the line in mcu.err, then "MCU 'mcu'
+shutdown: ADC out of range" (key92) - what Klipper says for an unplugged thermistor - instead of
+a short's 5000 C. The heater job builds on it.
 
-**Next (on resume)**: (1) start gold-proof-sv08 again, BED_MESH_CALIBRATE (if it times out again on
-a quiet host: report, and try once with a fixed slow-down by hand, said so), the print, delete it;
-add sv08-stock to SHIPPED, cargo test. (2) The KE: its first-start pages (272 x 480 window; the old
-tap list in ~/scribbler-work/src/ingenic-adb/scripts/ke-firststart.sh joined an open network - now
-the password "scribbler" must be typed on its keyboard: six keys a row, q w e r t y / u i o p a s /
-d f g h j k / l z x c v b at x 23 68 113 158 203 248, rows y 227 272 318 364; Ok/tick at (243,454);
-see ingenic-adb/pics/cr-pw.png), then its self-check; display-server's log names few pages on
-this build (load the changelanguage, agree the policy, wifi connect success, Load cloud user
-information, self_test_sw) - the others need "change". Then CR-10 SE (its pages differ from the
-KE's), K2 / K2 Pro (both from the cache's F021.img; no K2 Plus: "not yet" in models), then i7/i8, V4.
+**The Nebula Pad's dictionaries.** KE mcu0_005, CR-10 SE mcu0_005 + noz0_005, KE noz0_004: the
+same 76 commands with the same formats as the K1C's (1.3.x) - stock Klipper plus Creality's fan
+check, prtouch_v2, hx711s, dirzctl; nothing unknown, nothing new. The only new behaviour is a
+mode: config_pres_prtouch use_adc=1 (the CR-10 SE's piezo behind the nozzle on the tool head's
+PB1), modelled now (6aaeb49, cc7fcc8; klipper_sim_nebula.c.inc), learnt from Creality's
+compiled object and the emulated chip's taps: clk_pin is the analogue input; a reading every
+acq_ms, raw (no resting value off); touched when the last min_hold of the 32 readings, turned
+over (4096-x) when the record falls and smoothed with k1, are all >= max_hold (the host sends
+min_hold 3, max_hold 2500, k1 500); the record sent turned over as tested, buf_cnt 0. The KE's
+prtouch (one HX711, both halves and the swap pin PA15 on its one chip) needed nothing new.
+move_count: emulated KE says 3794, as the table.
+
+**KE, its one chip simulated (SEEN, simke)**: Klipper ready; G28 (sensorless X Y, Z by the
+CR-Touch); PROBE z=0.000; BED_MESH_CALIBRATE 25 points all 0.000 (no speed-ups); the 3-layer
+square printed by G-code (SDCARD_PRINT_FILE; fast heating), complete; PAUSE/RESUME in it (parked
+X0 Y221.8 Z51.8, steady 10 s, resumed, complete); FIRMWARE_RESTART -> ready; the unmodelled
+command end to end ([temperature_sensor] MAX31855: "MCU 'mcu' error during config:
+config_thermocouple: no model in the simulated chip - set chip.mcu=emulated"; the screen shows
+key:2300 "internal error"; status and the window show the text; Emulated clicked in the window,
+restart, ready - then the emulated chip says "Thermocouple reader fault", as it would with
+nothing on the SPI). Emulated KE, same printer: same print, layers 2.0/2.2/2.4 with 16.13 mm on
+each full layer in both (motion.log; 1.8 mm up because the first-start Z offset was never
+measured - same both ways). Replay of the emulated recording (start, G28, PROBE, print; 5771
+commands): **equivalent**. Mixes: none (one chip). Input shaping: not possible on a KE - its
+accelerometer is on the pad's SPI (rpi), which is not emulated: "Invalid adxl345 id" emulated
+or simulated.
+
+**CR-10 SE (SEEN, simcr10)**, all chips simulated: ready; G28; Z_OFFSET_AUTO (the piezo probe
+across the two chips' swap wire) -> bltouch z_offset 1.741 (emulated: 1.746); BED_MESH 49 points
+within +-0.0075 (one "Communication timeout during homing probe" retried by Creality's module);
+the square printed (fast heating), layers 0.26/0.46/0.66; PAUSE/RESUME (parked X-0.2 Y221.8
+Z50.05, steady, complete); FIRMWARE_RESTART -> ready; SHAPER_CALIBRATE AXIS=X through the tool
+head's ADXL345: the whole 5-90 Hz sweep, mzv 53.6 Hz, no overflow (without line_rate on the
+nebula board). Mixes: mainboard emulated + tool head simulated: ready, G28, Z_OFFSET_AUTO ("Z
+Offset is 0": agrees with 1.741). Mainboard simulated + tool head emulated: ready, G28 after
+three "Communication timeout during homing z" (as the all-emulated printer has them: the
+emulated tool head's CR-Touch reports late at load 10-20), Z_OFFSET_AUTO's first rounds fine
+(-0.05..-0.08) then three probes started with the nozzle already pressed (start_pres 2810, the
+simulated step side ran its 10000 steps: end_step 0) and "No trigger on probe after full
+movement": OPEN - the simulated step side and an emulated piezo side disagree about the swap
+line after a probing (likely when the emulated side lowers it, so the lift after a touch is
+cut short); not seen all-simulated, nor with the step side emulated.
+
+**Replay comparison, CR-10 SE**: the one emulated recording made (start, G28 with three homing
+timeouts, Z_OFFSET_AUTO, the print's G28 failing the same way) is NOT equivalent: mcu one trsync
+trigger recorded only (273 s, one command too late for the simulated chip), nozzle two (649 s,
+its trigger 3.1 s apart; 661 s recorded only) - each inside one of the emulated tool head's
+"Communication timeout during homing z" (the emulated chip reports 3 s late), i.e. the
+reference's own failures; everything else (analog_in_state 4916/4916, tmcuart 1847/1847,
+trsync 2334 of 2339, clock, stats, positions) matched. A clean emulated recording (run to be
+redone when the host is quieter; stopped for the owner's pause at its first step) is left.
+
+**Regression**: cargo test (all crates) green but for two command-line tests that the other
+agent's uncommitted boards.json line_rate change on "k1" breaks (its own updated expectations are
+in the tree); `cargo check --target x86_64-pc-windows-gnu` clean (after the switch);
+describe-all (24) and describe-more (19) byte-identical; PRINTER_BOARDS_TEST 66/66; the engine
+test 131 checks from HEAD + mine; the window built (private gbuild). Nothing installed. The
+shared QEMU tree has the klipper_sim_nebula.c.inc link (added by hand).
+
+**Left / next** (in order):
+1. Mainboard simulated + tool head emulated on the CR-10 SE: the lift after a piezo touch (above).
+2. A clean emulated CR-10 SE recording (G28 without timeouts, Z_OFFSET_AUTO, a print) and its
+   replay - expected equivalent; and the emulated CR-10 SE's SHAPER_CALIBRATE for comparison.
+3. "line_rate" on the nebula board: not set - the CR-10 SE's simulated sweep passed without it;
+   the emulated one not run; the KE has no accelerometer to try.
+4. Cross-chip homing (CR-Touch on the tool head, Z on the mainboard) times out under host load
+   (key21) mostly with an emulated tool head (3 at each first G28), once in 50 probes all
+   simulated: a case for the dynamic slow-down.
+5. The status "chips" does not yet carry the unwired-sensor line (it is in <chip>.err).
+6. Then the K1 family on the CFS-C line (prtouch_v3) - not started; tell main first.
+Printers simke, simcr10 (now set chips=emulated), chipswitch: stopped, kept.
