@@ -1302,7 +1302,15 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             }
             continue;
         }
-        let (Some(cs), Some((clk, mosi, miso))) = (p.pin(s.get("cs_pin")), bus(s)) else { continue };
+        let Some(cs) = p.pin(s.get("cs_pin")) else { continue };
+        // or an LIS2DW on a hardware SPI bus of the chip its select line is on ([lis2dw] spi_bus: spi1, cs_pin:
+        // eboard:PA4 - the FlashForge Creator 5's, on the eBoard's SPI1): clk, mosi and miso are the bus's own
+        let soft = bus(s);
+        let hard = s.get("spi_bus").filter(|_| soft.is_none() && kind == "lis2dw")
+            .and_then(|b| b.trim().trim_start_matches("spi").chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i64>().ok());
+        if soft.is_none() && hard.is_none() {
+            continue;
+        }
         let (for_x, for_y) = (chip_x.as_deref() == Some(name.as_str()), chip_y.as_deref() == Some(name.as_str()));
         let feels = match (for_x, for_y) {
             (true, false) if chip_y.is_some() => "x",
@@ -1313,7 +1321,17 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             guesses.push(format!("accelerometer [{name}] rides on the {}: it feels the travel in {} only",
                                  if feels == "x" { "tool head" } else { "bed" }, feels.to_uppercase()));
         }
-        accels.push(json!({"type": kind, "cs": cs, "clk": clk, "mosi": mosi, "miso": miso, "map": axes(s), "feels": feels}));
+        let mut a = match (soft, hard) {
+            (Some((clk, mosi, miso)), _) => json!({"type": kind, "cs": cs, "clk": clk, "mosi": mosi, "miso": miso, "map": axes(s), "feels": feels}),
+            (None, n) => json!({"type": kind, "cs": cs, "bus": n, "map": axes(s), "feels": feels}),
+        };
+        // The Creator 5's carriage on its belts: how it rings is not known (no measurement of a real one seen); 50 Hz
+        // in X and 40 in Y are a plausible pair for a CoreXY carriage of its size, near the simulator's usual 52/43
+        if p.sec("creator5_toolchanger").is_some() {
+            a["hz"] = json!([50, 40]);
+            guesses.push(format!("accelerometer [{name}]: the carriage it rides on resonates at 50 Hz in X and 40 Hz in Y (not measured on a real printer)"));
+        }
+        accels.push(a);
     }
     if !accels.is_empty() {
         d.insert("accels".into(), Value::Array(accels));
@@ -2186,6 +2204,36 @@ cut_pos_max:-10
         std::fs::write(&path, base.split("[ff_eddy").next().unwrap()).unwrap();
         let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
         assert_eq!((&d["probe"], d.get("probe_offset")), (&json!({"pin": "0:PG0", "invert": true, "z": 2.0}), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_creator5s_accelerometer_on_the_eboards_spi1() {
+        let dir = std::env::temp_dir().join(format!("scribbler-cfg-c5accel-{}", std::process::id()));
+        let fw = dir.join("fw");
+        std::fs::create_dir_all(&fw).unwrap();
+        let mut hints = Hints::default();
+        for (chip, file, family) in [("eboard", "eBoard.hex", "n32g455"), ("mcu", "mainBoardGD.hex", "gd32h737")] {
+            std::fs::write(fw.join(file), "").unwrap();
+            hints.chips.insert(chip.into(), (file.into(), family.into(), None));
+        }
+        let path = dir.join("printer.cfg");
+        // as OpenCreator's printer.vibration.cfg has it
+        let base = "[mcu eboard]\nserial: /dev/ttyS5\n[mcu]\nserial: /dev/ttyS2\n[printer]\nkinematics: corexy\n\
+                    [lis2dw]\ncs_pin: eboard:PA4\nspi_speed: 4000000\nspi_bus: spi1\naxes_map:  -x, z, y\n\
+                    [resonance_tester]\naccel_chip:lis2dw\nprobe_points:\n    130,130,100\n";
+        std::fs::write(&path, format!("{base}[creator5_toolchanger]\nstation_x: 28.815\n")).unwrap();
+        let (d, guesses) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!(d["accels"], json!([{"type": "lis2dw", "cs": "0:PA4", "bus": 1, "map": [-1, 3, 2], "feels": "xy", "hz": [50, 40]}]));
+        assert!(guesses.iter().any(|g| g.contains("50 Hz in X and 40 Hz in Y")));
+        // another printer's: the simulator's usual resonances; on software SPI pins as before
+        std::fs::write(&path, base).unwrap();
+        let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!(d["accels"], json!([{"type": "lis2dw", "cs": "0:PA4", "bus": 1, "map": [-1, 3, 2], "feels": "xy"}]));
+        std::fs::write(&path, base.replace("spi_bus: spi1", "spi_software_sclk_pin: eboard:PA5\nspi_software_mosi_pin: eboard:PA7\nspi_software_miso_pin: eboard:PA6")).unwrap();
+        let (d, _) = describe_with(&path, Some(&fw), &hints).unwrap();
+        assert_eq!(d["accels"][0]["clk"], json!("0:PA5"));
+        assert_eq!(d["accels"][0].get("bus"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
