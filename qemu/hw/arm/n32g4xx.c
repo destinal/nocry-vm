@@ -552,6 +552,15 @@ void n32_uart_clear(GD32State *s, int uart)
     u->sr &= ~US_RXNE;
 }
 
+/* the USART is in half-duplex mode (CR3 HDSEL): it hears what it sends itself (n32_uart_send()) */
+bool n32_uart_half_duplex(GD32State *s, int uart)
+{
+    if (!s->n32 || s->n32->g430 || (uart != 2 && uart != 3)) {
+        return false;
+    }
+    return s->n32->uart[uart - 2].cr3 & (1 << 3);
+}
+
 void n32_uart_in(GD32State *s, int uart, const uint8_t *buf, int len)
 {
     N32Uart *u;
