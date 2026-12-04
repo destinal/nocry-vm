@@ -284,7 +284,14 @@ static uint32_t n32_tim_count(N32Timer *t)
     if (!(t->reg[TIM_CR1] & 1) || hz <= 0) {
         return t->reg[TIM_CNT];
     }
-    return (uint64_t)((qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - t->t0) * hz / 1e9) % top;
+    /* (MAX: a start in the future - the frequency changed since it was set - counts as 0) */
+    return (uint64_t)(MAX(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - t->t0, 0) * hz / 1e9) % top;
+}
+
+/* the time from one update to the next, ns: at least a microsecond, whatever the guest sets (n32_tim_arm()) */
+static int64_t n32_tim_period(N32Timer *t, double hz)
+{
+    return MAX(1000, (int64_t)(((t->reg[TIM_ARR] & 0xffff) + 1) * 1e9 / hz));
 }
 
 static void n32_tim_arm(N32Timer *t)
@@ -297,7 +304,7 @@ static void n32_tim_arm(N32Timer *t)
         timer_del(t->timer);
         return;
     }
-    period = MAX(1000, (int64_t)(((t->reg[TIM_ARR] & 0xffff) + 1) * 1e9 / hz));
+    period = n32_tim_period(t, hz);
     if (t->t0 + period <= now) {
         t->t0 += (now - t->t0) / period * period;
     }
@@ -317,7 +324,7 @@ static void n32_tim_expired(void *opaque)
     double hz = n32_tim_hz(t);
 
     if (hz > 0) {
-        t->t0 += (int64_t)(((t->reg[TIM_ARR] & 0xffff) + 1) * 1e9 / hz);
+        t->t0 += n32_tim_period(t, hz);     /* the same floor as the timer was set with: a guest cannot make it fire every nanosecond */
     }
     t->reg[TIM_SR] |= 1;
     if ((t->reg[TIM_DIER] & TIM_UDE) && n32_tim_request(t) >= 0) {
