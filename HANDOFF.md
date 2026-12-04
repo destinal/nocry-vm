@@ -10791,3 +10791,92 @@ passed it - a flake, under host load ~10.) scf-k1cf is off, at the "Self-check c
 3. Recipe k1c-stock's wait for the auto levelling (above) - recipes are not mine; told here.
 Printers of mine, all off and kept: scf-saf (SimpleAF K1C, chips=simulated), scf-k1c (k1c-stock),
 scf-k1se, scf-k1, scf-k1max, scf-k1cf (all chips=simulated; fast_heat=on on all but scf-k1cf).
+
+## Simulated chips: the Creator 5 / 5 Pro's four chips (2026-12-04)
+
+Commits a04d930 (the engine: klipper_sim_c5.c.inc, tests klipper_sim_c5_test.c.inc, replay fixes,
+provenance) and 8e5977e (the board glue klipper_sim_c5_board.c.inc, simchips.rs can_simulate). Work
+folder ~/scribbler-work/src/c5sim-work: plan.md (what the engine had to learn, written first), dict/ (the
+four Kalico d949eb53 dictionaries out of the .hex files), tools/dec.py (a tap log decoded, resyncing),
+tools/hexdict.py, tools/cpu.py, rec-emu/ (the emulated reference recording: start, G28, T0-T3, PROBE,
+mesh, the print), runs/ (logs: emu-print, sim-print, sim-print2, sim-mesh, emu-print2), repo/ + w/
+(private tree and build), ct/ (the committed tree 8e5977e built: all four emulators). Printer "test -
+c5sim" (test-c5sim): `create ... flashforge-creator5-pro pr1/c5pub/img/c5-emmc-oc-installed.img
+chips=pr1/ocfw adb=on`, left stopped with chips=simulated, fast_heat=on. CPUs 5-9; host load 6-43.
+
+**What the chips need beyond Klipper** (all four use Kalico; how a dictionary is told apart: the
+constants C5_MAINBOARD_STEP_BOTH_EDGE / C5_EBOARD_TMC_UART, the levelBoard an n32g430 with
+get_basic_param):
+- levelBoard: only the eddy detector behind its virtual PD0 ([e_stop X/Y/Z]) and its commands.
+- heaterBoard: nothing new - analogue inputs (the N32G455 table), buttons (docks, lid), heaters.
+- eBoard: the eddy detector behind PG0 ([probe]); c5_tmc_uart_send (four extruder TMC2209s on
+  USART3's one wire: the first answers, the reply is echo + answer); hardware PWM on PB0 (lock
+  current, A4988_REF); LIS2DW stream; four extruder steppers on the same PB14/PB15; pa_action.
+- mainboard: virtual port J steppers (both edges) with FOC in the firmware - simulated as a perfect
+  motor controller, each step a whole pulse to the board (axis_step(); the rotor model is then left
+  out); config_mclib and mclib_* kept and answered; debug_read of its temperature calibration words.
+- The detectors follow the firmware's facts (docs/creator5-provenance.md, "the four chips
+  simulated"): a sample every 500/501 swings (KsHw.count_hz = board_count_hz), 2 s steady
+  calibration, smoothing, 4/3 samples to change, the eBoard low with no samples.
+- Glue: the .hex's image for the dictionary, ADC tables per family, N32 boot stage kept in front
+  ("Ready" until 'A'; the model starts at the jump), move_count 4096 / 3712. **The simulated H737
+  needed the idle catch-up** that gd32_init() leaves out for the H737: without it the mainboard lost
+  each wake's cost (0.6 ms a second, "behind" 8 ms) and the printer sat at slow 20.
+
+**SEEN, all four chips simulated (Creator 5 Pro, OpenCreator, Kalico d949eb53)**
+| Test | Simulated | Emulated (same printer) |
+|---|---|---|
+| Klipper ready | yes (also on the committed tree's build) | yes |
+| sensors at rest | mainboard_mcu 35.1, toolhead_mcu 27.6, motor_value 0, servo 210.74, adc_current 404.9 | as HANDOFF's table |
+| G28, no speed-ups | World 129.993 / 129.993 / 9.978 | 130.0 / 130.0 / 9.98 |
+| T0 T1 T2 T3 T0 | each 2-9 s, swaps done, active_tool 0, z offset 2.538 | 2-8 s |
+| PROBE | -0.0109 | -0.0078 |
+| BED_MESH_CALIBRATE (37x37 from 10x10 x2, no speed-ups) | complete, 914 s; probes median -0.00625; mesh -0.0328..-0.0054 | probes median -0.00625; mesh -0.0109..-0.0046 |
+| c5-two-tools.gcode, run-test, FAST HEATING | complete x2, no errors; layers Z 2.75 / 2.96, 6.02 / 6.01 mm each; end (249.98, 107.04) | complete; 2.75 / 2.96, 6.02 / 6.01 mm; end (250.0, 107.10) |
+| heat-up, no fast heating | T0 24 -> 80 C in 46 s wall, bed -> 45 C, no heater errors | - |
+
+**NOT proven: the eddy probe's spread.** PROBE_ACCURACY (10 samples) simulated: stddev 0.010 mm,
+outliers to -0.034 / -0.048 (always deeper = a late trigger) - at load 10 too; emulated: probes
+within -0.0052..-0.0083 (stddev ~0.001). Mainboard emulated + the rest simulated: stddev 0.003. So
+both the simulated eBoard and (more) the simulated mainboard add jitter; the median agrees. The
+detector follows the firmware's rules in the stand-alone tests; the replay cannot test it (no coil to
+count there: the pin is played from the recording). Suspect the timing between the processes - World z written by the mainboard's step events vs the eBoard's
+samples, while the board's slow factor moves 1-8x during probing ("keeping chips in sync"). No
+"late" commands seen. **So the Creator 5 is NOT added to simchips::PROVEN**; chips=simulated works by
+hand. Next: trace one probe (mcu Z steps vs eBoard trigger clock from the taps) and compare World z
+at the eBoard's sample times.
+
+**Replay** (tools/simchip-replay.py on rec-emu): levelBoard and heaterBoard **equivalent**; eBoard:
+all counts and c5_tmc_uart_response bytes the same (185/185), the probe triggers the same, only the
+lock motor's end switch (trsync 8, five homings in 7 s) differs by seconds - the replay's pin
+schedule for back-to-back homings; mainboard: config, debug_result, analogue all the same, Z positions
+drift after host-ordered probe stops (accumulating past the 160-step tolerance). Fixed on the way
+(a04d930): the clock map's guard was 30 s, a whole 32-bit round at 144 MHz - three bad points shifted
+the map 89 s (stats 122/140, analogue 5976/6864, "ADC out of range"); K1C recordings still equivalent.
+
+**Processor time** (per cent of one core, tools/cpu.py; noisy, host load in brackets):
+| | chips together | eboard / mcu / heaterboard / levelboard | board |
+|---|---|---|---|
+| idle, emulated (installed build) [6] | 75.5 | 15.9 / 30.7 / 13.3 / 15.6 | 86 |
+| idle, emulated (my build) [31] | 83.8 | 18.6 / 31.7 / 14.9 / 18.5 | 100 |
+| idle, simulated [9] | 9.5 | 2.8 / 1.5 / 1.7 / 3.4 | 103 |
+| print start, 60 s, emulated [27] | 40.0 | 6.6 / 23.4 / 4.3 / 5.7 | 42 |
+| print start, 60 s, simulated [11] | 6.8 | 2.1 / 2.0 / 1.0 / 1.7 | 51 |
+The eddy chips' 2-3 % are their ~6000 detector events a second. The emulated print run at load 27
+ended in "MCU 'mcu' shutdown: Stepper too far in past" (the emulated H737 under load) - not seen
+simulated.
+
+**Checks** on the committed tree: engine test 205/205 (test_c5 new), PRINTER_BOARDS_TEST 96/96, four
+emulators built (ct/), cargo test core 236 passed, `cargo check --target x86_64-pc-windows-gnu`
+clean. Not run: n32-vectors (no N32 model change), describe-all (no description change), chip-check.
+
+**Left / mind**
+- The probe spread (above) - then PROVEN for flashforge-creator5-pro (and flashforge-creator5: not tried).
+- Not tried simulated: SHAPER_CALIBRATE (LIS2DW stream modelled, engine-tested only), the offset
+  calibration on the levelBoard (C5_CALIBRATE_OFFSETS, its e_stop homing), flow calibration
+  (pa_action: verdict always 0), FIRMWARE_RESTART (the N32G430's boot stage after a reset is not
+  played: the engine restarts, the stage does not come back), FlashForge's own stock chip firmware.
+- The simulated mainboard puts no current in the motors: the mainboard's chip temperature model sees
+  none (35 C at rest, as with the motors off).
+- Startup shows "mcu 'levelboard'/'eheaterboard': Timeout on connect" retries in klippy.log both ways
+  (62 simulated vs 30 emulated lines) - the wake script's order; Klipper comes up.
