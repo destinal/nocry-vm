@@ -162,6 +162,8 @@ static void t_say(void *o, const char *text)
     snprintf(T.said, sizeof(T.said), "%s", text);
 }
 
+static const char *t_both_edge = "STEPPER_BOTH_EDGE";     /* the dictionary's name for stepping on both edges */
+
 /* a dictionary of every command and response the engine knows, numbered as they stand in its tables, and one command it does not */
 static char *t_dictionary(bool stock)
 {
@@ -200,7 +202,7 @@ static char *t_dictionary(bool stock)
     }
     T.output_id = 120;
     p += sprintf(p, "},\"output\":{%s},", stock ? "" : "\"Timer too close\":120");
-    p += sprintf(p, "\"config\":{\"CLOCK_FREQ\":%d,\"ADC_MAX\":4095,\"STEPPER_BOTH_EDGE\":1,\"INITIAL_PINS\":\"PB3,!PA7\",\"MCU\":\"made-up\"},", (int)T_FREQ);
+    p += sprintf(p, "\"config\":{\"CLOCK_FREQ\":%d,\"ADC_MAX\":4095,\"%s\":1,\"INITIAL_PINS\":\"PB3,!PA7\",\"MCU\":\"made-up\"},", (int)T_FREQ, t_both_edge);
     p += sprintf(p, "\"enumerations\":{\"pin\":{\"PA0\":[0,16],\"PB0\":[16,16],\"ADC_TEMPERATURE\":254},\"static_string_id\":{\"ADC out of range\":3,\"Move queue overflow\":4,"
                     "\"Command request\":5,\"Timer too close\":6,\"Missed scheduling of next digital out event\":7,\"Invalid oid type\":8,"
                     "\"Invalid command\":9,\"Shutdown cleared when not shutdown\":10,\"Invalid count parameter\":11}}}");
@@ -470,6 +472,41 @@ static void test_steppers(void)
     CMD(40001, "trsync_set_timeout", L(1), L(45000));
     t_run(50000);
     CHECK(t_last(KR_TRSYNC_STATE)->v[1] == 0 && t_last(KR_TRSYNC_STATE)->v[2] == 4 && t_last(KR_TRSYNC_STATE)->v[3] == 45000);
+}
+
+/*
+ * Stepping on both edges by either of the dictionary's names: Creality's STEPPER_BOTH_EDGE and
+ * Kalico's (today's Klipper's) STEPPER_STEP_BOTH_EDGE - one edge a step.  A whole pulse a step
+ * there was SimpleAF's K1C losing its X/Y place: its drivers step on both edges (dedge), so
+ * each step was two microsteps, and after the sensorless homing the carriage was wedged in the
+ * home corner while Klipper thought it at the centre.  (A dictionary with neither: pulses.)
+ */
+static void test_both_edge_names(void)
+{
+    static const struct { const char *name; int edges; } c[] = {
+        { "STEPPER_BOTH_EDGE", 10 }, { "STEPPER_STEP_BOTH_EDGE", 10 }, { "NO_SUCH_CONSTANT", 20 },
+    };
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        t_both_edge = c[i].name;
+        t_new(false);
+        t_configure(2);
+        CMD(110, "config_stepper", L(0), L(20), L(21), L(-1), L(12));
+        CMD(111, "config_trsync", L(1));
+        CMD(120, "finalize_config", L(1));
+        T.edges[20] = 0;
+        /* as Kalico after a homing: the clock to 0, the direction, the interval counted from 0 */
+        CMD(200, "reset_step_clock", L(0), L(0));
+        CMD(201, "set_next_step_dir", L(0), L(1));
+        CMD(202, "queue_step", L(0), L(1000), L(10), L(0));
+        t_run(20000);
+        CMD(20001, "stepper_get_position", L(0));
+        CHECK(t_last(KR_STEPPER_POSITION)->v[1] == 10);
+        CHECK(T.edges[20] == c[i].edges);
+        CHECK(T.last_edge[20] == 10000 && T.pin[21] == 1 && !T.k->shutdown);
+    }
+    t_both_edge = "STEPPER_BOTH_EDGE";
 }
 
 static void test_late_and_full(void)
@@ -845,6 +882,7 @@ int main(void)
     test_line();
     test_kalico();
     test_steppers();
+    test_both_edge_names();
     test_late_and_full();
     test_outputs();
     test_inputs();

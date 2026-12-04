@@ -1073,7 +1073,7 @@ static void ks_config_stepper(KSim *k, const int64_t *a, const uint8_t *data, in
     o->tm.fn = ks_step_event;
     o->u.st.step_pin = a[1];
     o->u.st.dir_pin = a[2];
-    /* invert_step below 0: a step at every edge, where the firmware can (STEPPER_BOTH_EDGE) */
+    /* invert_step below 0: a step at every edge, where the firmware can (STEPPER_BOTH_EDGE / STEPPER_STEP_BOTH_EDGE) */
     o->u.st.both = a[3] < 0 && k->both_edge;
     o->u.st.invert = a[3] > 0;
     o->u.st.level = o->u.st.invert;
@@ -2367,7 +2367,9 @@ static void ks_dict_leaf(void *ctx, int depth, char key[4][192], int index, cons
             k->freq = atof(text);
         } else if (!strcmp(key[1], "ADC_MAX")) {
             k->adc_max = atoi(text);
-        } else if (!strcmp(key[1], "STEPPER_BOTH_EDGE")) {
+        } else if (!strcmp(key[1], "STEPPER_BOTH_EDGE") || !strcmp(key[1], "STEPPER_STEP_BOTH_EDGE")) {
+            /* (the older name, Creality's; the newer, Kalico's and today's Klipper's - without it a
+               step would be a whole pulse: two microsteps on a driver set to step on both edges) */
             k->both_edge = atoi(text) != 0;
         }
     } else if (depth == 2 && !strcmp(key[0], "config") && !strcmp(key[1], "INITIAL_PINS")) {
