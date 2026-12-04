@@ -8834,3 +8834,117 @@ Fast-forward while idle can build on (b): an idle chip now computes its own next
 too - it has no icount). Simulated chips on the U1: an idle head is now 3.5 % of a core,
 mostly its firmware's own SysTick (2387/s) and TIM (499/s) - a simulated head would save that
 but not much more.
+
+## A faithful BTT Eddy (USB): an emulated RP2040 running SimpleAF's own Eddy firmware (2026-12-03/04)
+
+The owner: "let's implement a faithful eddy probe using RP2040". Design and facts:
+~/scribbler-work/src/rp2040-design.md. Work files (not in the repo): ~/scribbler-work/src/rp2040-work/
+(qemu-tree/ + qbuild/: a private QEMU tree copy and build, arm/mipsel/aarch64; target/: launcher;
+dl/: BTT's README and sample configs, pellcorp's .config.btteddy, the RFC thread, btteddy.uf2 and its
+decoded dictionary; kalico/: pellcorp/kalico aug2026; rom/: the boot ROM's source; scripts/: uf2info.py,
+meshcmp.py, gc.sh; t1/, t2/: the chip alone; commit/: the private-index commit helpers;
+mesh1.json, mesh100.json: the two scans).
+
+**What a real Eddy runs.** BTT: build mainline Klipper master yourself (RP2040, no boot loader,
+flash GENERIC_03H with CLKDIV 4, USBSERIAL). SimpleAF on a K1 flashes its own prebuilt file from
+the printer: /usr/data/klipper/fw/K1/btteddy.uf2 = pellcorp/kalico fw/K1/btteddy.uf2 at cd3792bb
+(Kalico v2026.08.00-36 + eddy-ng, BTT's options; sha256 26144d24...). **The emulated Eddy runs
+that file** (tools/fetch-btt-eddy.sh: pinned URL + sha256 into the cache; on the test printer the
+printer's own copy was byte-identical). Klipper master's 2026 query_analog_in change breaks both
+Creality's hosts and SimpleAF's Kalico; a from-source build would pin v0.13.0 (not written: the
+prebuilt file is the faithful one for SimpleAF).
+
+**QEMU**: 11.1.3 has no RP2040; Grimaud's RFC (qemu-devel, 2026-07, unmerged, GPL-2.0+) has no
+USB/I2C/ADC - read, nothing copied.
+
+**The chip** (qemu/hw/arm/rp2040.c, rp2040_usb.c, rp2040.h; family "rp2040" of printer-boards, in a
+GD32State like every chip; its gpio0-29 are port A/B there, so the board's pin functions work):
+- **Our own boot ROM** (not Raspberry Pi's BSD-3 mask ROM): the real header (0x10 'Mu' v2, 0x14
+  function table, 0x18 rom_table_lookup) and exactly the functions Klipper calls - IF
+  connect_internal_flash, EX flash_exit_xip, FC flash_flush_cache, UB reset_usb_boot - each a
+  call to a service register; the reset checks boot2's CRC-32/MPEG-2 as the real ROM does, copies
+  it to 0x20041f00, runs it with LR 0. No float/memory/flash-program functions.
+- XIP flash 2 MiB (.uf2 or image), SSI with a SPI NOR behind DR0 for the unique id (0x4b; the
+  serial number E6614104032B<tag><chip>), clocks/resets/XOSC/PLL/PSM/pads/IO_BANK0/IO_QSPI, TIMER
+  at the watchdog tick (Klipper's 12 MHz) with alarms, watchdog (two a tick, RP2040-E1; resets the
+  chip), ADC (inputs 0-3 from the board, 4 the temperature sensor), two DW_apb_i2c masters (byte
+  times, address NACK, devices on the gpios muxed to the bus), SIO, the APB XOR/SET/CLEAR aliases,
+  USBCTRL device mode (DPRAM buffer control hand-over, double buffering, BUFF_STATUS/SETUP_REQ/
+  BUS_RESET) on usb_chip_link.h. Not made: second core, DMA, PIO, UART/SPI/PWM (kept registers),
+  BOOTSEL mass storage (the chip goes quiet and says so).
+- `icount_idle_catch_up` (as stm32f103()): Klipper sleeps between timers here; without it alarms
+  came up to 1.6 ms late ("Rescheduled timer in the past"); with it every alarm is on its tick.
+- SCRIBBLER_RP2040_TRACE=1 prints the timer's alarms. Idle: ~1 % of a host core.
+
+**The probe** (probe_attached.c.inc kind "eddy"): the eddy chip's emulator shares the printer's
+World, so the LDC1612 (scribbler_ldc1612.h, gpio20/21 at 0x2a) reads height_beside() at the
+probe's offset plus `z` (the coil over the nozzle's tip). Thermistor (gpio26, Generic 3950, 4.7 k)
+and the chip's sensor: one guessed probe temperature (room + 0.35 exp(-gap/15) of the bed's
+excess, 2-minute lag); the coil's drift (tc) off.
+
+**Launcher**: `scribbler attach ID btt-eddy [x_offset= y_offset= z= name=] [replace|also]`
+(probes.rs, attachments.json; offsets default to SimpleAF's Default K1 mount -23/0, z 2.5). At a
+start fit() adds the chip to run/printer.json "mcus" (family rp2040, the cached firmware, by-id
+serial) and the probe; attach::start_args plugs its scribbler-usb-chip into the socket's bus; the
+runner starts it like the printer's own chips. `attach ID` prints the printer.cfg lines. Parts
+library: chips/rp2040, boards/bigtreetech/btt-eddy-usb, devices/probe/btt-eddy, sensor/ldc1612.
+README: "BTT Eddy (USB)" with the paper-test instructions.
+
+**SEEN** (eddy-k1c from k1c-simpleaf, my emulators via SCRIBBLER_QEMU, one view window; no
+speed-ups; host load 8-27 with other jobs' printers):
+- usb 1-1.1 behind the K1's USB 2.0 hub: 1d50:614e Klipper rp2040 E6614104032B0003, cdc_acm.
+- SimpleAF `installer.sh --reinstall btteddy --loadcells-zoffset --mount Default` (current SimpleAF
+  refuses btteddy without --loadcells-zoffset; eddyng is its other path): it found the Eddy by
+  by-id and wrote the serial. Kalico: "Loaded MCU 'eddy' ... v2026.08.00-36", configured.
+- BTTEDDY_CALIBRATE_DRIVE_CURRENT: reg_drive_current 15. BTTEDDY_CURRENT_CALIBRATE (from the bed's
+  middle - from X 219 after homing its own move is out of range, as on a real K1C): the manual
+  paper test driven with TESTZ to the simulated nozzle at 0.101 mm, ACCEPT: "stddev=19.093 in 1121
+  queries"; the saved table agrees with the coil model (Z 0.05 -> 3,064,349 Hz). SAVE_CONFIG: the
+  Eddy reset and reconnected (restart_method command).
+- G28 Z on the Eddy: Klipper 7.000, simulated nozzle 7.096 = 0.101 (paper) + 0.005 error; on the
+  tilted bed the home moved +0.071 against the probe spot's +0.074.
+- Rapid-scan mesh (SimpleAF's BED_MESH_CALIBRATE METHOD=rapid_scan, 20x20, 10..205 x 10..210) of
+  bed_tilt_x 0.4, bed_tilt_y -0.2, bed_bow 0.15: shape error **rms 0.011 mm, max 0.023 at 200 mm/s;
+  rms 0.0057, max 0.012 at 100 mm/s**. Constant offset -0.16 (the bow's centre vs the mesh mean and
+  the paper's 0.1).
+- **Open: a ~14 ms time offset in the scan.** The residual flips with each row's direction; the
+  best per-row X shift is +3.25/-2.25 mm at 200 mm/s and +1.75/-1.0 at 100 mm/s - proportional to
+  speed, so a time offset (Klipper attributes each sample to ~14 ms before the coil really read
+  it). Not Kalico (rapid scan stamps points by a lookahead callback and averages a symmetric
+  window), not Klipper's clock sync (eddy srtt 2 ms, 2 ppm), emulators agree within 0.2 ms at rest.
+  Suspects: how the eddy chip's emulator sees the World's X/Y (written by the mcu chip's
+  emulator as it steps) against its own clock while moving fast; the LDC model converting at the
+  I2C read with no conversion lag; the sensor_bulk timing of polled (no INTB) reads. Next: trace
+  the World's X and the eddy's sample clock side by side during a straight 200 mm/s move.
+- The usb_chip_link.c fix (7a90a2c): DWC2 aborted when the cable set its new address before
+  completing SET_ADDRESS. Re-checked: the SV08 (made fresh: both chips, ready, G28), a U1 copy
+  (four heads ttyACM0-3, main chip gs_usb, ready); both deleted.
+- Snapshot **eddy-k1c-btteddy** (35 min: install + calibration + mesh profile "tilted"); printer
+  eddy-k1c kept, stopped.
+
+**Regression**: chip-check basics PASS on the eddy chip, the K1C's GD32F303 and the SV08's
+STM32F103; printer_boards stand-alone 66, LDC1612 14 checks; cargo test (core 201) passed; the
+patch applies to pristine 11.1.3; describe-all: the only differences are the heater job's
+uncommitted chamber heaters (K2 Pro) in the working tree, none from this job.
+
+**Install note (main)**: emulators and launcher together - the arm build needs rp2040.c/rp2040_usb.c
+(meson line in the patch, added to the shared tree), the mipsel build usb_chip_link.c (likewise);
+an older mipsel without the cable device fails to start a printer with an Eddy attached. Copy
+tools/fetch-btt-eddy.sh's file into the cache (or users run it).
+
+**Left**:
+- The 14 ms scan offset above.
+- Temperature compensation (TEMPERATURE_PROBE_CALIBRATE): not run; the coil's drift is off, and the
+  probe temperature is a guess. Turn on `tc` in the probe description to test it for real.
+- eddy-ng (SimpleAF's recommended path; `--reinstall eddyng`, probe_eddy_ng): not tried - the
+  firmware already has its commands (config_ldc1612_ng ...).
+- BOOTSEL (UB): SimpleAF's flash-from-printer path (flash_usb.enter_bootloader, then a UF2 copied onto
+  RPI-RP2) needs a C model of the ROM's USB mass-storage boot device.
+- Eddy Duo: USB mode = this; CAN mode needs PIO (can2040) - a real cost. Eddy Coil: an LDC1612 on
+  another chip's I2C (the STM32F103's hardware I2C1 or software I2C + this model).
+- Cartographer V3 (STM32F042) / V4 (STM32G431): the LDC1612 model and the USB-chip path are reused;
+  the F0/G4 chip models are the work (estimates in "Bed probes" above).
+- The window's "Fit a probe…" dialog does not offer btt-eddy yet (gui/attach.h not touched).
+
+Commits: f696dd1 (chip, USB, ROM), a7964ac (eddy kind, idle catch-up), 15a646e (launcher, library,
+mips line, README), 7a90a2c (usb_chip_link on DWC2), and this section.
