@@ -33,9 +33,11 @@ pub fn dictionary(path: &Path) -> Option<Value> {
 /// The data records of an Intel HEX file, one after the other (where they go does not matter for finding the dictionary)
 fn hex_data(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    for line in String::from_utf8_lossy(text).lines() {
-        let line = line.trim();
-        let Some(rec) = line.strip_prefix(':').and_then(|h| (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).ok()).collect::<Option<Vec<u8>>>()) else {
+    // (bytes, not text: a firmware file is untrusted, and one that is not text must not stop the describer)
+    let hex = |b: &[u8]| std::str::from_utf8(b).ok().and_then(|t| u8::from_str_radix(t, 16).ok());
+    for line in text.split(|&b| b == b'\n') {
+        let line = line.trim_ascii();
+        let Some(rec) = line.strip_prefix(b":").and_then(|h| h.chunks_exact(2).map(hex).collect::<Option<Vec<u8>>>()) else {
             continue;
         };
         if rec.len() >= 5 && rec[3] == 0 && rec.len() == rec[0] as usize + 5 {
@@ -518,6 +520,13 @@ pub fn on_progress(say: impl Fn(&str) + Send + Sync + 'static) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hex_records() {
+        // data records only, in order; a bad or foreign line (one not text at all) is passed over
+        let text = b":0400000001020304F2\r\n:020000040801F1\nnot hex \xe2\x82\xac\xff:\n:\xe2\x82\xac\xe2\x82\xac\n:02000000AABB99\n:00000001FF\n";
+        assert_eq!(hex_data(text), [1, 2, 3, 4, 0xaa, 0xbb]);
+    }
 
     #[test]
     fn a_fetch_by_its_hash() {
