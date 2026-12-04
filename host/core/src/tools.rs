@@ -228,9 +228,10 @@ fn api_requests() -> (Vec<u8>, Vec<u8>) {
      end(json!({"id": 2, "method": "gcode/subscribe_output", "params": {"response_template": {"gc": 1}}})))
 }
 
-/// Where printers keep Klipper's log: klippy.log in a printer_data's logs, OpenCreator's printer.log.
-const KLIPPY_LOGS: [&str; 5] = ["/usr/data/printer_data/logs/klippy.log", "/mnt/UDISK/printer_data/logs/klippy.log", "/cxsw/printer_data/logs/klippy.log",
-                                "/home/*/printer_data/logs/klippy.log", "/usr/data/opencreator/klipper/logs/printer.log"];
+/// Where printers keep Klipper's log: klippy.log in a printer_data's logs, OpenCreator's printer.log,
+/// the Snapmaker U1's (its klippy's -l; printer_data/logs reaches it only through two links).
+const KLIPPY_LOGS: [&str; 6] = ["/usr/data/printer_data/logs/klippy.log", "/mnt/UDISK/printer_data/logs/klippy.log", "/cxsw/printer_data/logs/klippy.log",
+                                "/home/*/printer_data/logs/klippy.log", "/usr/data/opencreator/klipper/logs/printer.log", "/oem/klippylogs/klippy.log"];
 
 /// Where Klipper's socket does not open: Klipper's log, followed.
 fn log_follow_cmd() -> String {
@@ -1143,6 +1144,7 @@ mod tests {
         assert_eq!(sockets_in_cmdlines(out), vec!["/tmp/uds", "/tmp/klippy_uds", "/home/pi/printer_data/comms/klippy.sock"]);
         assert!(sockets_in_cmdlines(b"").is_empty());
         assert!(log_follow_cmd().contains("/usr/data/opencreator/klipper/logs/printer.log"));
+        assert!(log_follow_cmd().contains("/oem/klippylogs/klippy.log"));
     }
 
     #[test]
