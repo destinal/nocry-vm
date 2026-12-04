@@ -633,6 +633,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         }
     }
     d.insert("thermistors".into(), Value::Array(thermistors));
+    generic_heaters(&p, &mut d, &mut guesses);
     // Analogue inputs that say where a tool head is ([park_detector NAME], the Snapmaker U1: a
     // resistance against a pull-up, "pressed" inside its analog_range): the dock's own sensor
     // (closed while the head is in its dock), the head's contact pins on the carriage's
@@ -1299,6 +1300,125 @@ fn unwired_sensors(p: &Printer, d: &mut serde_json::Map<String, Value>) {
     }
 }
 
+/// Klipper's own thermistors (klippy/extras/thermistor.py): three (degrees, ohms) points, or one
+/// point and a beta (the third figure; the rest 0).
+const KLIPPER_THERMISTORS: &[(&str, [f64; 6])] = &[
+    ("EPCOS 100K B57560G104F", [25.0, 100000.0, 150.0, 1641.9, 250.0, 226.15]),
+    ("ATC Semitec 104GT-2", [20.0, 126800.0, 150.0, 1360.0, 300.0, 80.65]),
+    ("ATC Semitec 104NT-4-R025H42G", [25.0, 100000.0, 160.0, 1074.0, 300.0, 82.78]),
+    ("Generic 3950", [25.0, 100000.0, 3950.0, 0.0, 0.0, 0.0]),
+    ("Honeywell 100K 135-104LAG-J01", [25.0, 100000.0, 3974.0, 0.0, 0.0, 0.0]),
+    ("NTC 100K MGB18-104F39050L32", [25.0, 100000.0, 4100.0, 0.0, 0.0, 0.0]),
+    ("SliceEngineering 450", [25.0, 500000.0, 200.0, 3734.0, 400.0, 240.0]),
+    ("TDK NTCG104LH104JT1", [25.0, 100000.0, 50.0, 31230.0, 125.0, 2066.0]),
+];
+
+/// A thermistor's curve as three (degrees, ohms) points, from Klipper's own types or a [thermistor
+/// NAME] of the configuration (three points, or temperature1/resistance1 and a beta: three points
+/// are made on that curve, at the given point, 75 and 175 degrees above it). None: not a type known.
+fn thermistor_points(p: &Printer, kind: &str) -> Option<[[f64; 2]; 3]> {
+    let kind = kind.trim();
+    let beta_points = |t0: f64, r0: f64, beta: f64| -> [[f64; 2]; 3] {
+        let at = |t: f64| [t, (r0 * (beta * (1.0 / (t + 273.15) - 1.0 / (t0 + 273.15))).exp() * 1000.0).round() / 1000.0];
+        [at(t0), at(t0 + 75.0), at(t0 + 175.0)]
+    };
+    if let Some((_, v)) = KLIPPER_THERMISTORS.iter().find(|(n, _)| n.eq_ignore_ascii_case(kind)) {
+        return Some(if v[3] == 0.0 { beta_points(v[0], v[1], v[2]) } else { [[v[0], v[1]], [v[2], v[3]], [v[4], v[5]]] });
+    }
+    let t = p.sec(&format!("thermistor {kind}"))?;
+    let f = |k: &str| t.get(k).and_then(|v| v.split('#').next()?.trim().parse::<f64>().ok());
+    let (t1, r1) = (f("temperature1")?, f("resistance1")?);
+    if let Some(beta) = f("beta") {
+        return Some(beta_points(t1, r1, beta));
+    }
+    Some([[t1, r1], [f("temperature2")?, f("resistance2")?], [f("temperature3")?, f("resistance3")?]])
+}
+
+/// Heaters besides the hot ends and the bed: Klipper's [heater_generic NAME] (a chamber heater,
+/// a filament dryer, anything with a heater_pin and a sensor) and [heater_chamber NAME] where it
+/// has a heater_pin - "heaters", only where the configuration has one (other descriptions stay as
+/// they were). Each: its name as Klipper's commands take it (HEATER=chamber_heater) and its section,
+/// the heater's pin, the thermistor's input and curve ("sensor": three points and the pull-up),
+/// and what it heats - "chamber" (its name says chamber, or [heater_chamber]: the enclosure's air,
+/// which its sensor reads, as do the chamber's other sensors) or "body" (a lump of its own its
+/// sensor sits on) - with that role's power and thermal figures, all guesses.
+/// With a chamber heater, the fans that move the chamber's air out ("chamber_fans"): the pins of
+/// each [temperature_fan] named chamber or reading the chamber's sensor ("multi_pin: NAME" opened).
+fn generic_heaters(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<String>) {
+    const NOT_ANALOGUE: &[&str] = &["MAX6675", "MAX31855", "MAX31856", "MAX31865", "DS18B20", "temperature_mcu", "temperature_host",
+                                    "BME280", "BMP280", "BME680", "AHT10", "AHT20", "HTU21D", "SHT3X", "LM75", "PT100 INA826", "PT1000", "AD595", "AD597", "AD8494", "AD8495", "AD8496", "AD8497"];
+    let mut heaters = Vec::new();
+    let mut unknown_kinds = Vec::new();
+    for (section, s) in p.cfg.iter() {
+        let chamber_kind = section == "heater_chamber" || section.starts_with("heater_chamber ");
+        if !section.starts_with("heater_generic ") && !chamber_kind {
+            continue;
+        }
+        let name = section.split_whitespace().nth(1).unwrap_or(section).to_string();
+        // [heater_chamber] may name its sensor's section instead of a pin (chamber_sensor_name)
+        let sensor = if s.contains_key("sensor_pin") { Some(s) } else { s.get("chamber_sensor_name").and_then(|n| p.sec(&format!("temperature_sensor {}", n.trim()))) };
+        let (Some(pin), Some(sensor)) = (p.pin(s.get("heater_pin")), sensor) else { continue };
+        let Some(kind) = sensor.get("sensor_type") else { continue };
+        if NOT_ANALOGUE.iter().any(|k| kind.trim().eq_ignore_ascii_case(k)) {
+            continue;                           // read over a bus, not the chip's converter: not simulated
+        }
+        let Some(adc) = p.adc(sensor.get("sensor_pin")) else { continue };
+        let points = thermistor_points(p, kind).unwrap_or_else(|| {
+            unknown_kinds.push(format!("{name}'s \"{}\"", kind.trim()));
+            thermistor_points(p, "EPCOS 100K B57560G104F").unwrap()
+        });
+        let chamber = chamber_kind || name.to_ascii_lowercase().contains("chamber");
+        // a chamber heater: a PTC element with its fan, its heat into the chamber's air; a body: a small lump
+        let (role, watts, k_per_watt, joule_per_k) = if chamber { ("chamber", 200.0, 0.5, 100.0) } else { ("body", 40.0, 2.0, 150.0) };
+        let mut h = json!({"name": name, "section": section, "pin": pin, "adc_mcu": adc.0, "adc_channel": adc.1,
+                           "sensor": {"points": points, "pullup": num(Some(sensor), "pullup_resistor", 4700.0)},
+                           "role": role, "watts": watts, "k_per_watt": k_per_watt, "joule_per_k": joule_per_k});
+        if p.inverted(s.get("heater_pin")) {
+            h["heat_low"] = json!(true);
+        }
+        heaters.push(h);
+    }
+    if heaters.is_empty() {
+        return;
+    }
+    let chamber_heater = heaters.iter().any(|h| h["role"] == "chamber");
+    d.insert("heaters".into(), Value::Array(heaters));
+    guesses.push("further heaters ([heater_generic], [heater_chamber]): a chamber heater 200 W (a PTC element with its fan, \
+                  100 J/K, 100 C above the air at full power), a heater of anything else 40 W on a lump of 150 J/K (80 C above the room)".into());
+    if !unknown_kinds.is_empty() {
+        guesses.push(format!("thermistors of a type not known here, read as an EPCOS 100K: {}", unknown_kinds.join(", ")));
+    }
+    if !chamber_heater {
+        return;
+    }
+    let chamber_in = d.get("chamber").map(|c| (c["mcu"].as_i64(), c["channel"].as_i64()));
+    let mut fans = Vec::new();
+    for (section, s) in p.cfg.iter().filter(|(n, _)| n.starts_with("temperature_fan ")) {
+        let name = section.split_whitespace().nth(1).unwrap_or(section);
+        let reads_chamber = p.adc(s.get("sensor_pin")).is_some_and(|a| chamber_in == Some((Some(a.0), Some(a.1))));
+        if !name.to_ascii_lowercase().contains("chamber") && !reads_chamber {
+            continue;
+        }
+        let Some(text) = s.get("pin") else { continue };
+        // "multi_pin: NAME": the pins of [multi_pin NAME]
+        let list: Vec<String> = match text.trim().strip_prefix("multi_pin:") {
+            Some(m) => p.sec(&format!("multi_pin {}", m.trim())).and_then(|m| m.get("pins"))
+                .map(|l| l.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default(),
+            None => vec![text.clone()],
+        };
+        for one in &list {
+            if let Some(pin) = p.pin(Some(one)) {
+                fans.push(json!({"name": name, "pin": pin, "low": p.inverted(Some(one))}));
+            }
+        }
+    }
+    if !fans.is_empty() {
+        d.insert("chamber_fans".into(), Value::Array(fans));
+    }
+    guesses.push("the chamber: its air and what warms with it 4000 J/K, 4 W/K through the walls to the room, 0.7 W/K from the bed, \
+                  0.05 W/K from each hot end, 12 W/K more with all its fans running (moving air out)".into());
+}
+
 /// A three-point [thermistor NAME] table and the pull-up it is read against, for a heater
 /// whose sensor_type names one: [[degrees, ohms] x 3], ohms.
 fn thermistor_table(p: &Printer, heater: &str) -> Option<Value> {
@@ -1588,8 +1708,9 @@ cut_pos_max:-10
             [bltouch]\nsensor_pin: PC14\ncontrol_pin: PC13\n").unwrap();
         let (d, _) = describe(&dir.join("printer.cfg"), None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(d["unwired_sensors"], json!([{"mcu": 0, "channel": 15, "section": "heater_generic chamber_heater", "pin": "PC5"},
-                                                {"mcu": 1, "channel": 1, "section": "temperature_fan board_fan", "pin": "PA1"}]));
+        // (the [heater_generic]'s sensor is wired: "heaters" has it)
+        assert_eq!(d["unwired_sensors"], json!([{"mcu": 1, "channel": 1, "section": "temperature_fan board_fan", "pin": "PA1"}]));
+        assert_eq!(d["heaters"][0]["adc_channel"], json!(15));
         assert_eq!(d["thermistors"][0], json!({"mcu": 0, "channel": 13, "name": "room"}));
         // nothing unwired: no key, the description as before
         let dir = std::env::temp_dir().join(format!("scribbler-wiredcfg-{}", std::process::id()));
@@ -1598,6 +1719,43 @@ cut_pos_max:-10
             [extruder]\nheater_pin: PB8\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: PA0\n").unwrap();
         let (d, _) = describe(&dir.join("printer.cfg"), None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(d.get("unwired_sensors").is_none());
+    }
+
+    #[test]
+    fn further_heaters_and_the_chamber() {
+        // a chamber heater whose sensor is also the chamber's (the K2 Pro's PC5), a body heater on a
+        // [thermistor] of the configuration with a beta, a [heater_chamber] without a heater_pin (the
+        // K3's: not simulated), and the chamber's fan on a multi_pin
+        let dir = std::env::temp_dir().join(format!("scribbler-heaterscfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("printer.cfg"), "[mcu]\nserial: /dev/ttyS1\n[printer]\nkinematics: cartesian\n\
+            [extruder]\nheater_pin: PB8\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: PA0\n\
+            [temperature_sensor chamber_temp]\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: PC5\n\
+            [heater_generic chamber_heater]\nheater_pin:PC12\nsensor_type:NTC 100K MGB18-104F39050L32 \nsensor_pin:PC5\n\
+            [thermistor dryer_ntc]\ntemperature1: 25\nresistance1: 100000\nbeta: 3950\n\
+            [heater_generic dryer]\nheater_pin: !PB4\nsensor_type: dryer_ntc\npullup_resistor: 10000\nsensor_pin: PA3\n\
+            [heater_chamber chamber]\nchamber_sensor_name: chamber_temp\n\
+            [multi_pin filter_fan]\npins:PB1,PB3\n\
+            [temperature_fan chamber_fan]\npin:multi_pin: filter_fan\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: PC5\n").unwrap();
+        let (d, g) = describe(&dir.join("printer.cfg"), None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let h = d["heaters"].as_array().unwrap();
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0]["name"], "chamber_heater");
+        assert_eq!(h[0]["role"], "chamber");
+        assert_eq!((h[0]["pin"].as_str(), h[0]["adc_mcu"].as_i64(), h[0]["adc_channel"].as_i64()), (Some("0:PC12"), Some(0), Some(15)));
+        assert_eq!(h[0]["sensor"]["points"][0], json!([25.0, 100000.0]));
+        // beta 4100: R(100 C) = 100k * exp(4100 * (1/373.15 - 1/298.15))
+        let r100 = h[0]["sensor"]["points"][1][1].as_f64().unwrap();
+        assert!((r100 - 100000.0 * (4100.0f64 * (1.0 / 373.15 - 1.0 / 298.15)).exp()).abs() < 0.01);
+        assert_eq!(h[1]["name"], "dryer");
+        assert_eq!(h[1]["role"], "body");
+        assert_eq!(h[1]["heat_low"], json!(true));
+        assert_eq!(h[1]["sensor"]["pullup"], json!(10000.0));
+        assert_eq!(d["chamber"], json!({"mcu": 0, "channel": 15}));
+        assert_eq!(d["chamber_fans"], json!([{"name": "chamber_fan", "pin": "0:PB1", "low": false}, {"name": "chamber_fan", "pin": "0:PB3", "low": false}]));
+        assert!(g.iter().any(|g| g.contains("chamber heater 200 W")));
         assert!(d.get("unwired_sensors").is_none());
     }
 

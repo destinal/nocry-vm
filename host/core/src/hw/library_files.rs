@@ -62,6 +62,7 @@ const FILES: &[(&str, &str)] = &[
     ("devices/heater/bed.json", include_str!("../../parts/devices/heater/bed.json")),
     ("devices/heater/hotend.json", include_str!("../../parts/devices/heater/hotend.json")),
     ("devices/io/fixed-level.json", include_str!("../../parts/devices/io/fixed-level.json")),
+    ("devices/heater/generic.json", include_str!("../../parts/devices/heater/generic.json")),
     ("devices/io/pcf8574.json", include_str!("../../parts/devices/io/pcf8574.json")),
     ("devices/led/ws2812.json", include_str!("../../parts/devices/led/ws2812.json")),
     ("devices/load-cell/analog.json", include_str!("../../parts/devices/load-cell/analog.json")),

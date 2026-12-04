@@ -232,6 +232,10 @@ pub(crate) const SLOTS: &[Slot] = &[
     slot("hotends", "heater", "extra-hotend", Shape::Many),
     slot("chamber", "thermistor", "chamber", Shape::One),
     slot("thermistors", "thermistor", "room", Shape::Many),
+    // further heaters ([heater_generic], [heater_chamber]) and, with a chamber heater, the fans that move the
+    // chamber's air out (cfg.rs generic_heaters); before "fans", so that a fan of use "chamber" is found here
+    slot("heaters", "heater", "generic", Shape::Many),
+    slot("chamber_fans", "fan", "chamber", Shape::Many),
     slot("docks", "tool-docks", "", Shape::One),
     slot("coils", "nozzle-coil", "", Shape::Many),
     slot("mains", "mains-watch", "", Shape::One),
@@ -280,6 +284,7 @@ pub(crate) const ORDER: &[(&str, Stage)] = &[
     ("travel", Stage::Config), ("frame_give", Stage::Config), ("sensorless", Stage::Config), ("z_stall_at", Stage::Config),
     ("bed_size", Stage::Config), ("height", Stage::Config), ("start", Stage::Config), ("hotend", Stage::Config),
     ("bed", Stage::Config), ("hotends", Stage::Config), ("chamber", Stage::Config), ("thermistors", Stage::Config),
+    ("heaters", Stage::Config), ("chamber_fans", Stage::Config),
     ("docks", Stage::Config), ("coils", Stage::Config), ("mains", Stage::Config), ("feeders", Stage::Config),
     ("analog", Stage::Config), ("touch", Stage::Config), ("gauge_per_mm", Stage::Config), ("wire", Stage::Config),
     ("cutter", Stage::Config), ("cut_switch", Stage::Config), ("cut_switch_high", Stage::Config), ("wiper", Stage::Config),

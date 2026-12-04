@@ -2092,6 +2092,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 #define NACCEL          2           /* the Hi: one on the tool head, one on the bed */
 #define LED_MAX         64          /* lights in a strip, at most */
 #define NHOTEND_MORE    3           /* hot ends besides the first (the K3 has four, one in the head and three in a rack) */
+#define NGENERIC        4           /* further heaters ([heater_generic] ...) whose state the World carries; the description's are its own */
 #define NI2C            2
 #define NLEVEL          16
 #define NPLACE          4           /* places in a nozzle changer's rack */
@@ -2137,6 +2138,10 @@ typedef struct Heater {
     double table[3], pullup;
     HeatRun run;                    /* fast heating (in the emulator whose pin it is) */
     bool told;                      /* ... its heat-up's boost said in the log */
+    /* a further heater ("heaters": Klipper's [heater_generic NAME], [heater_chamber NAME]): its name, and
+       whether it heats the chamber's air (its surroundings that air, not the room; its sensor reads the air) */
+    const char *name;
+    bool in_chamber;
 } Heater;
 
 typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, or cs NOPIN */
@@ -2229,6 +2234,14 @@ typedef struct BoardDesc {
     int nhotend_more;
     double heat_boost, heat_scale;      /* fast heating ("heat": {"fast", "scale"}; see heat_advance): 1, 1 real */
     int chamber_mcu, chamber_channel;   /* a third thermistor, or -1 */
+    Heater *generic;                    /* further heaters ("heaters"; see chamber_advance), as many as the description has */
+    int ngeneric;
+    struct {                            /* fans that move the chamber's air out ("chamber_fans") */
+        int pin;
+        bool low;                       /* it runs while its pin is low */
+    } *chamber_fan;
+    int nchamber_fan;
+    int chamber_chip;                   /* the emulator that works out the chamber's air (chamber_advance); -1: no chamber */
     int touch_control, touch_signal;    /* CR-Touch, or NOPIN */
     int ngauge;
     double gauge_per_mm;            /* how much the readings rise, together, per mm the nozzle is pushed into the bed */
@@ -2455,6 +2468,8 @@ typedef struct BoardDesc {
  * settle near 400 C, 300 W under the bed that would settle near 160 C */
 static const Heater hotend_default = { NOPIN, 0, 0, 60, 6.3, 18 };
 static const Heater bed_default = { NOPIN, 0, 0, 300, 0.45, 550 };
+/* ... and a further heater's ("heaters": cfg.rs says what it is made of; this where it does not): 40 W on a lump of 150 J/K */
+static const Heater generic_default = { NOPIN, 0, 0, 40, 2, 150 };
 
 #define TOUCH_Z         1.8         /* mm: the CR-Touch's pin reaches the bed with the nozzle this high */
 #define GAUGE_REST      83000       /* a gauge's reading with nothing pressing */
@@ -2692,6 +2707,11 @@ typedef struct World {
     int32_t ap_state[NAPROBE];
     float ap_trip[NAPROBE];
     uint32_t ap_count[NAPROBE];
+    /* further heaters (the description's "heaters", the first NGENERIC): each one's temperature, as its emulator last
+       worked it out; the chamber's air (chamber_advance), and which of its fans run (a bit each, "chamber_fans") */
+    double gen_temp[NGENERIC];
+    double chamber_temp;
+    int32_t chamber_fans_on;
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -2749,6 +2769,10 @@ struct BoardState {
     Axis axis[NAXIS];
     Heater hotend, bed;
     Heater hotend_more[NHOTEND_MORE];
+    Heater *generic;                /* further heaters (d->ngeneric) */
+    double air;                     /* the chamber's air, where this emulator works it out (d->chamber_chip) */
+    int64_t air_since;              /* ... virtual time of 'air' */
+    QEMUTimer *heat_timer;          /* chamber_tick(): where a further heater or the chamber is read on another chip */
     I2cDev i2c[NI2C];
     Driver driver[NDRIVER];
     double room;
@@ -2983,6 +3007,9 @@ static double nozzle_height(BoardState *s)
 /* a heater's number: 0 the (first) hot end, 1 the bed, 2 and up the further hot ends */
 static int heater_slot(BoardState *s, Heater *h)
 {
+    if (s->generic && h >= s->generic && h < s->generic + s->d->ngeneric) {
+        return 2 + NHOTEND_MORE + (int)(h - s->generic);       /* a further heater ("heaters") */
+    }
     return h == &s->hotend ? 0 : h == &s->bed ? 1 : 2 + (int)(h - s->hotend_more);
 }
 
@@ -2991,14 +3018,19 @@ static Heater *heater_at(BoardState *s, int slot)
     return slot == 0 ? &s->hotend : slot == 1 ? &s->bed : &s->hotend_more[slot - 2];
 }
 
-static void heater_advance(BoardState *s, Heater *h)
+static void heater_advance_to(BoardState *s, Heater *h, int64_t now)
 {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    double dt = (now - h->since) / 1e9;
-    int slot = heater_slot(s, h);
-    double *shared = slot < 2 ? &s->w->temp[slot] : &s->w->temp_more[slot - 2];
+    double dt = (MAX(now, h->since) - h->since) / 1e9;
+    int slot = heater_slot(s, h), g = slot - 2 - NHOTEND_MORE;
+    double unshared = h->temp;
+    /* (a further heater beyond the World's NGENERIC is known to its own emulator only) */
+    double *shared = slot < 2 ? &s->w->temp[slot] : g < 0 ? &s->w->temp_more[slot - 2] : g < NGENERIC ? &s->w->gen_temp[g] : &unshared;
     bool heats = h->on && !(s->w->heater_dead >> slot & 1);
-    double settle = s->room + (heats ? h->watts * h->k_per_watt : 0);
+    /* what it loses its heat to: the room, or (a chamber heater) the chamber's air - see chamber_advance() */
+    double room = !h->in_chamber ? s->room : s->d->chamber_chip == s->chip ? s->air : s->w->chamber_temp;
+    double settle = room + (heats ? h->watts * h->k_per_watt : 0);
+
+    now = MAX(now, h->since);
 
     if (!pin_here(s, h->pin)) {
         h->temp = *shared;                      /* another emulator's: as it last said */
@@ -3008,7 +3040,7 @@ static void heater_advance(BoardState *s, Heater *h)
         /* fast heating (see heat_advance) */
         double from = h->temp;
 
-        h->temp = heat_advance(&h->run, h->temp, s->room, settle, h->k_per_watt * h->joule_per_k, h->since, now);
+        h->temp = heat_advance(&h->run, h->temp, room, settle, h->k_per_watt * h->joule_per_k, h->since, now);
         if (!h->run.spent && !h->run.resumed && !h->run.full) {
             h->told = false;                    /* before a heat-up */
         } else if (h->run.boosting && !h->told) {
@@ -3022,6 +3054,171 @@ static void heater_advance(BoardState *s, Heater *h)
     }
     h->since = now;
     *shared = h->temp;
+}
+
+static void heater_advance(BoardState *s, Heater *h)
+{
+    heater_advance_to(s, h, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+/*
+ * ---- further heaters and the chamber ----
+ *
+ * Further heaters (the description's "heaters": Klipper's [heater_generic NAME], [heater_chamber
+ * NAME] with a heater_pin) are lumps as the hot end's and the bed's (heater_advance): one goes toward
+ * its surroundings + watts * k_per_watt while its pin is on and toward its surroundings while it is
+ * off, with the time constant k_per_watt * joule_per_k; fast heating as theirs.  A "body" heater's
+ * surroundings are the room and its thermistor reads the lump.  A "chamber" heater (a PTC element
+ * with its fan) gives its heat to the chamber's air - its surroundings are that air - and its
+ * thermistor reads the air, as do the chamber's other sensors (the description's "chamber", a
+ * [temperature_fan]'s on the same input: the K2 Pro's PC5 is all three, read on the chamber's
+ * sensor's curve).
+ * The chamber's air, T, one lump of C = CHAMBER_J_PER_K (the air and what warms with it):
+ *   C dT/dt = sum over chamber heaters (T_el - T) / k_per_watt + G_bed (T_bed - T) + G_hot sum (T_hotend - T)
+ *             - (G_wall + G_fans * fans running / fans) (T - T_room)
+ * worked out in steps of at most 1 s, each toward its own balance; the elements are advanced in the
+ * same steps against the air.  Without a heater it is the room warmed by the bed (and a little by the
+ * hot ends) - 15 % of the bed's rise, as the chamber's sensor read before, now with a time constant
+ * of about 14 minutes.  heat_scale speeds the air as every heater; fast heating speeds it by the
+ * element's boost while a chamber heater's heat-up is boosted (at full power), so that the chamber
+ * reaches its target that much sooner and is real again once Klipper backs the heater off.
+ * One emulator works the air out (d->chamber_chip: the first chamber heater's, else the chamber
+ * sensor's); the others read it from the World.  The bed's and hot ends' temperatures are as their
+ * emulators last said (World).  All the figures are guesses (cfg.rs lists them).
+ */
+#define CHAMBER_J_PER_K         4000.0
+#define CHAMBER_WALL_W_PER_K    4.0
+#define CHAMBER_BED_W_PER_K     0.7
+#define CHAMBER_HOTEND_W_PER_K  0.05
+#define CHAMBER_FANS_W_PER_K    12.0
+#define CHAMBER_STEP_NS         1000000000LL
+
+static void chamber_advance(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    World *w = s->w;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), t = s->air_since;
+    int64_t step = MAX(CHAMBER_STEP_NS, (now - t) / 600);
+    int i, running = 0;
+
+    if (d->chamber_chip != s->chip) {
+        return;
+    }
+    if (pin_here(s, d->bed.pin)) {
+        heater_advance(s, &s->bed);
+    }
+    if (pin_here(s, d->hotend.pin)) {
+        heater_advance(s, &s->hotend);
+    }
+    for (i = 0; i < d->nhotend_more; i++) {
+        if (pin_here(s, d->hotend_more[i].pin)) {
+            heater_advance(s, &s->hotend_more[i]);
+        }
+    }
+    for (i = 0; i < d->nchamber_fan; i++) {
+        running += w->chamber_fans_on >> i & 1;
+    }
+    while (t < now) {
+        int64_t to = MIN(now, t + step);
+        double g = CHAMBER_WALL_W_PER_K + (d->nchamber_fan ? CHAMBER_FANS_W_PER_K * running / d->nchamber_fan : 0);
+        double sum = g * s->room, rate = d->heat_scale > 1 ? d->heat_scale : 1, eq;
+
+        if (d->bed.pin != NOPIN) {
+            sum += CHAMBER_BED_W_PER_K * w->temp[1];
+            g += CHAMBER_BED_W_PER_K;
+        }
+        if (d->hotend.pin != NOPIN) {
+            sum += CHAMBER_HOTEND_W_PER_K * w->temp[0];
+            g += CHAMBER_HOTEND_W_PER_K;
+        }
+        for (i = 0; i < d->nhotend_more; i++) {
+            sum += CHAMBER_HOTEND_W_PER_K * w->temp_more[i];
+            g += CHAMBER_HOTEND_W_PER_K;
+        }
+        for (i = 0; i < d->ngeneric; i++) {
+            Heater *h = &s->generic[i];
+
+            if (!h->in_chamber) {
+                continue;
+            }
+            if (pin_here(s, h->pin)) {
+                heater_advance_to(s, h, to);    /* against the air as it was at the step's start */
+                if (h->run.boosting) {
+                    rate = MAX(rate, MAX(h->run.boost, h->run.scale));
+                }
+            } else if (i < NGENERIC) {
+                h->temp = w->gen_temp[i];       /* another emulator's: as it last said */
+            }
+            sum += h->temp / h->k_per_watt;
+            g += 1 / h->k_per_watt;
+        }
+        eq = sum / g;
+        s->air = eq + (s->air - eq) * exp(-(to - t) / 1e9 * rate * g / CHAMBER_J_PER_K);
+        t = to;
+    }
+    s->air_since = MAX(now, s->air_since);
+    w->chamber_temp = s->air;
+}
+
+/* the chamber's air as this emulator knows it */
+static double chamber_air(BoardState *s)
+{
+    if (s->d->chamber_chip == s->chip) {
+        chamber_advance(s);
+        return s->air;
+    }
+    return s->w->chamber_temp;
+}
+
+/* a further heater brought up to now: a chamber heater with the air it heats, where both are worked out here */
+static void generic_advance(BoardState *s, Heater *h)
+{
+    if (h->in_chamber && s->d->chamber_chip == s->chip && pin_here(s, h->pin)) {
+        chamber_advance(s);
+    } else {
+        heater_advance(s, h);
+    }
+}
+
+/*
+ * Once a second, where a further heater's pin and its sensor are on different chips, or the chamber is
+ * worked out on another chip than one of its sensors or heaters: what the other chip reads from the
+ * World is then never more than a second old (on one chip, Klipper's readings bring it up to date).
+ */
+static void chamber_tick(void *opaque)
+{
+    BoardState *s = opaque;
+    int i;
+
+    for (i = 0; i < s->d->ngeneric; i++) {
+        if (pin_here(s, s->generic[i].pin)) {
+            generic_advance(s, &s->generic[i]);
+        }
+    }
+    chamber_advance(s);
+    timer_mod(s->heat_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + CHAMBER_STEP_NS);
+}
+
+static bool chamber_tick_wanted(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    bool owner = d->chamber_chip == s->chip;
+    int i;
+
+    if (owner && d->chamber_mcu >= 0 && d->chamber_mcu != s->chip) {
+        return true;
+    }
+    for (i = 0; i < d->ngeneric; i++) {
+        const Heater *h = &d->generic[i];
+
+        if (pin_here(s, h->pin) && (h->adc_mcu != s->chip || (h->in_chamber && !owner))) {
+            return true;
+        }
+        if (owner && h->in_chamber && (h->adc_mcu != s->chip || !pin_here(s, h->pin))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /*
@@ -3044,6 +3241,22 @@ static unsigned board_adc_read(void *opaque, int channel)
     BoardState *s = l->board;
     int i;
 
+    for (i = 0; i < s->d->ngeneric; i++) {
+        /* a further heater's thermistor: on its own lump, or (a chamber heater's) in the chamber's air - on the
+           chamber sensor's curve where it is the chamber's own input too (the K2 Pro's PC5): see chamber_advance() */
+        Heater *h = &s->generic[i];
+
+        if (h->adc_mcu == l->index && h->adc_channel == channel) {
+            if (h->in_chamber) {
+                double air = chamber_air(s);
+
+                return s->d->chamber_mcu == l->index && s->d->chamber_channel == channel ? thermistor_adc(air)
+                                                                                          : thermistor_reading(h->table, h->pullup, air);
+            }
+            generic_advance(s, h);
+            return thermistor_reading(h->table, h->pullup, h->temp);
+        }
+    }
     for (i = 0; i < 2 + s->d->nhotend_more; i++) {
         Heater *h = heater_at(s, i);
 
@@ -3067,8 +3280,7 @@ static unsigned board_adc_read(void *opaque, int channel)
         }
     }
     if (s->d->chamber_mcu == l->index && s->d->chamber_channel == channel) {
-        heater_advance(s, &s->bed);             /* the chamber: the room, a little warmed by the bed */
-        return thermistor_adc(s->room + (s->bed.temp - s->room) * 0.15);
+        return thermistor_adc(chamber_air(s));  /* the chamber's air: chamber_advance() */
     }
     for (i = 0; i < s->d->ngauge; i++) {
         /*
@@ -6110,6 +6322,30 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         }
         return;
     }
+    for (i = 0; i < d->ngeneric; i++) {        /* further heaters (chamber_advance) */
+        Heater *h = &s->generic[i];
+
+        if (pin == h->pin) {
+            generic_advance(s, h);
+            h->on = (level > 0) != h->low;
+            heat_edge(&h->run, h->on, h->since, h->temp);
+            return;
+        }
+    }
+    for (i = 0; i < d->nchamber_fan; i++) {    /* the chamber's fans: no way out, a fan of "fans" may be on the pin too */
+        if (pin == d->chamber_fan[i].pin) {
+            bool on = (level > 0) != d->chamber_fan[i].low;
+
+            if (on != (bool)(s->w->chamber_fans_on >> i & 1)) {
+                chamber_advance(s);             /* (where the air is worked out: up to the change) */
+                if (on) {
+                    qatomic_or(&s->w->chamber_fans_on, 1 << i);
+                } else {
+                    qatomic_and(&s->w->chamber_fans_on, ~(1 << i));
+                }
+            }
+        }
+    }
     {
         bool a_fan = false;
 
@@ -6477,6 +6713,29 @@ static void board_init(BoardState *s)
     }
     for (i = 0; i < 2 + d->nhotend_more; i++) {
         heat_run_init(&heater_at(s, i)->run, d->heat_boost, d->heat_scale);
+    }
+    /* further heaters and the chamber's air (chamber_advance): cold, the fans standing */
+    if (d->ngeneric) {
+        s->generic = g_new0(Heater, d->ngeneric);
+    }
+    for (i = 0; i < d->ngeneric; i++) {
+        s->generic[i] = d->generic[i];
+        s->generic[i].temp = s->room;
+        s->generic[i].since = now;
+        heat_run_init(&s->generic[i].run, d->heat_boost, d->heat_scale);
+    }
+    s->air = s->room;
+    s->air_since = now;
+    if (s->chip == 0 || s->chip == d->chamber_chip) {
+        for (i = 0; i < NGENERIC; i++) {
+            s->w->gen_temp[i] = s->room;
+        }
+        s->w->chamber_temp = s->room;
+        s->w->chamber_fans_on = 0;
+    }
+    if (d->ngeneric && chamber_tick_wanted(s)) {
+        s->heat_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, chamber_tick, s);
+        timer_mod(s->heat_timer, now + CHAMBER_STEP_NS);
     }
     for (i = 0; i < NI2C; i++) {
         I2cDev *dev = &s->i2c[i];
@@ -7221,6 +7480,78 @@ static const BoardDesc *desc_load(const char *path)
     sub = qdict_get_qdict(o, "chamber");
     d->chamber_mcu = desc_num(sub, "mcu", -1);
     d->chamber_channel = desc_num(sub, "channel", 0);
+    /* further heaters ("heaters"; chamber_advance), each with its thermistor's curve, and the chamber's fans */
+    l = qdict_get_qlist(o, "heaters");
+    d->ngeneric = 0;
+    d->chamber_chip = d->chamber_mcu;
+    if (l) {
+        bool chamber_heater = false;
+
+        d->generic = g_new0(Heater, qlist_size(l));
+        QLIST_FOREACH_ENTRY(l, e) {
+            const QDict *t;
+            const QList *points;
+            double at[3] = { 25, 150, 250 }, ohms[3] = { 100000, 1641.9, 226.15 };     /* else: EPCOS 100K */
+            Heater *h = &d->generic[d->ngeneric];
+            int k = 0;
+
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (!sub) {
+                continue;
+            }
+            desc_heater(sub, h, &generic_default);
+            h->name = g_strdup(qdict_get_try_str(sub, "name") ?: "heater");
+            h->in_chamber = !g_strcmp0(qdict_get_try_str(sub, "role"), "chamber");
+            t = qdict_get_qdict(sub, "sensor");
+            points = t ? qdict_get_qlist(t, "points") : NULL;
+            if (points) {
+                const QListEntry *e2;
+                double a[3], r[3];
+
+                QLIST_FOREACH_ENTRY(points, e2) {
+                    const QList *point = qobject_to(QList, qlist_entry_obj(e2));
+
+                    if (point && k < 3) {
+                        a[k] = desc_item(point, 0, 0);
+                        r[k++] = desc_item(point, 1, 0);
+                    }
+                }
+                if (k == 3 && r[0] > 0 && r[1] > 0 && r[2] > 0) {
+                    memcpy(at, a, sizeof(at));
+                    memcpy(ohms, r, sizeof(ohms));
+                }
+            }
+            thermistor_coefficients(at, ohms, h->table);
+            if (h->table[2] < 1e-11) {
+                /*
+                 * Three points on a beta curve (Generic 3950, NTC 100K MGB18 ...): the cubic term
+                 * comes out as rounding noise, and thermistor_ohms()'s cube roots lose their digits
+                 * on it (0.45 C at 37 C was seen) - the beta curve through the first and the last.
+                 */
+                h->table[2] = 0;
+                h->table[1] = (1 / (at[0] + 273.15) - 1 / (at[2] + 273.15)) / (log(ohms[0]) - log(ohms[2]));
+                h->table[0] = 1 / (at[0] + 273.15) - h->table[1] * log(ohms[0]);
+            }
+            h->pullup = desc_num(t, "pullup", 4700);
+            if (h->in_chamber && h->pin != NOPIN && !chamber_heater) {
+                d->chamber_chip = h->pin >> 8;  /* the first chamber heater's emulator works the air out */
+                chamber_heater = true;
+            }
+            d->ngeneric++;
+        }
+    }
+    l = qdict_get_qlist(o, "chamber_fans");
+    d->nchamber_fan = 0;
+    if (l) {
+        d->chamber_fan = g_malloc0(qlist_size(l) * sizeof(*d->chamber_fan));
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nchamber_fan < 32) {
+                d->chamber_fan[d->nchamber_fan].pin = desc_pin(sub, "pin");
+                d->chamber_fan[d->nchamber_fan++].low = qdict_get_try_bool(sub, "low", false);
+            }
+        }
+    }
     sub = qdict_get_qdict(o, "touch");
     d->touch_control = desc_pin(sub, "control");
     d->touch_signal = desc_pin(sub, "signal");
@@ -8060,6 +8391,15 @@ static char *boards_get_status(Object *obj, Error **errp)
         g_string_append_printf(o, ", \"heat\": {\"fast\": %g, \"scale\": %g}", d->heat_boost, d->heat_scale);
     }
     if (kit_lever(d) || d->kit.nregion) {
+    if (d->ngeneric) {
+        /* further heaters and the chamber's air, as their emulators last worked them out (only where there are such heaters) */
+        g_string_append(o, ", \"heaters\": [");
+        for (i = 0; i < d->ngeneric; i++) {
+            g_string_append_printf(o, "%s{\"name\": \"%s\", \"temp\": %.2f}", i ? ", " : "", d->generic[i].name,
+                                   i < NGENERIC ? w->gen_temp[i] : 0);
+        }
+        g_string_append_printf(o, "], \"chamber\": %.2f", w->chamber_temp);
+    }
         /* the K1 CFS kit's head: counted by the chip that steps X (the status is asked of the first) */
         g_string_append_printf(o, ", \"kit\": {\"lever\": {\"touched\": %s, \"home\": %s, \"strikes\": %d, \"cuts\": %d, \"past_end\": %d}, \"regions\": [",
                                s->kit_touched ? "true" : "false", s->kit_home ? "true" : "false", s->kit_strikes, s->kit_cuts, s->kit_broken);

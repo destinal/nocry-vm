@@ -194,6 +194,7 @@ fn part_ref(kind: &str, use_: &str, sim: &Map<String, Value>) -> Option<String> 
             _ => return None,
         },
         "heater" if use_ == "bed" => "heater/bed",
+        "heater" if use_ == "generic" => "heater/generic",
         "heater" => "heater/hotend",
         "thermistor" => "thermistor/ntc-100k",
         "thermistor-table" => "thermistor/table",
@@ -480,6 +481,8 @@ pub fn from_description(d: &Value, cx: &Context) -> Result<Value> {
                         "axes" => axis_names.get(i).map(|s| s.to_string()).unwrap_or(format!("stepper{i}")),
                         "hotends" => format!("hotend{}", i + 1),
                         "thermistors" => item["name"].as_str().map(|n| format!("{n}_sensor")).unwrap_or(format!("thermistor{i}")),
+                        // Klipper's names: [heater_generic chamber_heater] is "chamber_heater"
+                        "heaters" | "chamber_fans" => item["name"].as_str().map(str::to_string).unwrap_or(format!("{}{i}", singular(key))),
                         "accels" => match item["feels"].as_str() {
                             Some("x") => "accel_x".into(),
                             Some("y") => "accel_y".into(),
@@ -576,7 +579,7 @@ fn toolheads(hw: &Map<String, Value>) -> Value {
     let parts = hw["parts"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
     let heads: Vec<Value> = parts.iter().find(|p| p["kind"] == "tool-docks").and_then(|p| p["sim"]["heads"].as_array().cloned()).unwrap_or_default();
-    for p in parts.iter().filter(|p| p["kind"] == "heater" && p["use"] != "bed") {
+    for p in parts.iter().filter(|p| p["kind"] == "heater" && p["use"] != "bed" && p["use"] != "generic") {
         let n = out.len();
         let offset = heads.get(n).map(|h| h["offset"].clone()).unwrap_or(json!([0.0, 0.0, 0.0]));
         out.push(json!({"id": n, "heater": p["id"], "offset": offset}));
