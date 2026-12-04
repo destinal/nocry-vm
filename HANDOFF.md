@@ -9542,3 +9542,59 @@ old kernel - install both).
   use)": the first start's adblink server goes on serving the same port; adb worked. Cosmetic.
 - GD32H757 boards (hwver=2): the loader's IDs are there (28e9:0189) but its USB path was not run.
 - Paxx12's own firmware-config upload page ends in the same systemUpgrade.sh: should work now, not tried.
+
+## Creator 5: chip temperatures, the odd analogue inputs, heaters, fans, TMC (2026-12-04)
+
+Commits fd7794e (calibration words) and df49685 (the model). Klipper's objects on a Creator 5 Pro
+(OpenCreator, Kalico d949eb53), at rest after Klipper ready:
+
+| object | before | after |
+|---|---|---|
+| temperature_sensor mainboard_mcu (GD32H737) | -51.82 | 32 at ready, toward 42 at rest (38 with X/Y/Z enabled and pcb_fan at 40 %) |
+| temperature_sensor toolhead_mcu (eBoard N32G455) | 9.87 | 25 at ready, toward 31 (the chip 36 C: Kalico reads an N32 5 C low) |
+| temperature_sensor motor_value (eBoard PA1) | 1450.03 | 0 (lock motor off); 66.6 / 47.4 / 9.6 at A4988_REF 0.35 / 0.25 / 0.05 |
+| temperature_sensor extruder_servo_value (eBoard PA0) | 23.93 | 210.7 open, 103.5 at lock_at 0.07 (a "Generic 3950" of a position voltage) |
+| temperature_sensor adc_current_value (heaterBoard PC1) | 23.93 | 404.9 at rest (0.02 V), 143 with four hot ends at full power, 244 holding 80 C |
+
+- **Chip temperatures** (printer_boards.c `chip_heat`, pure parts before the test block): toward a
+  level with a time constant from the emulator's start. Mainboard: room + 18 C + 4.5 C/A of its
+  three motors' coil currents (s->motor[].i), the rise up to half less with pcb_fan (the pin's duty
+  smoothed over 1 s); 120 s. N32G455s: the chamber's air + 12 C; 90 s. Sensors on their datasheets'
+  lines: H737 0.66 V at 25 C, +1.84 mV/C (= the calibration words, now 819/671 from Table 4-48,
+  were 1650/1100); N32G455 ADC1_IN16 1.32 V at 30 C, -4.1 mV/C. The K3's H737 is unchanged (1000).
+- **c5_sense** (cfg.rs, only from the Creator 5's sections): `board_fan` (pcb_fan), and the three
+  inputs taken out of "thermistors": lock_current (VREF / 8 while gear_stepper's !PA3 enables it,
+  VREF = 3.3 V x the PWM share of PB0 = TIM3 CH3, n32g4xx.c `n32_pin_pwm()`), lock_position
+  (World.lock_at of the docks model, 0.3 V open to 3.0 V at 0.12), heater_current (the heaterBoard's
+  hot ends on, watts / 24 V, 0.1 V/A over 0.02 V, smoothed 0.2 s - never 0 V, which Klipper would
+  read as a short). What these inputs are on is our reading of the names and the configuration
+  (FlashForge's firmwareExe asks Klipper for query_adc = extruder_servo_value and motor_value); the
+  figures are guesses, listed in cfg.rs. Provenance: B14, V23-V25 in docs/creator5-provenance.md.
+- **Heaters, fans, TMC** needed no change: bed, extruder..extruder3 and the chamber heater heat (no
+  fast heating: all four hot ends 24 -> 80 C in about 2 min, bed 45 C); heat_fan..3 go to 1.0 above
+  50 C; fanM106, chamber_fan, chamber_loop_fan, chamber_cool_fan follow SET_FAN_SPEED; chamber_heat_fan
+  0.9 while the chamber heater has a target; c5_board_fans: pcb_fan 0 at rest, 0.4 (motor_min) with
+  X/Y/Z enabled; heat_ctl_fan 0.5 (heating_min) with hot ends' targets, 1.0 at 120 W of estimated load.
+  No tachometers in the configuration. tmc2209 extruder..3: drv_status {cs_actual 22, stealth 1,
+  stst 1} once that motor is enabled (null before - Klipper reads it only while enabled).
+
+**SEEN** (printer c5hw-a, a copy of pr1/c5pub/img/c5-emmc.img with OpenCreator's chip builds, adb=on;
+my CLI and arm emulator built from the shared tree, SCRIBBLER_QEMU, one --view window; no speed-ups:
+no fast heating, nothing printed): the table above; heaters as said; STEPPER_LOCK / STEPPER_UNLOCK
+moving motor_value and extruder_servo_value; the chamber heater 24 -> 34.5 C (target 35) in 8 min
+with chamber_heat_fan dropping from 0.9 to 0.5 near the target, toolhead_mcu then 40 C (the chamber's
+air + 12, less Kalico's 5).
+Checks: PRINTER_BOARDS_TEST 79/79; n32-vectors 38/38 (calibration-words now 819/671); chip-check
+basics PASS on all four chips (eBoard 0.9979, mainboard, heaterBoard, levelBoard 1.0000 of
+CLOCK_FREQ); cargo test green (core 213 in the shared working tree); `cargo check --target x86_64-pc-windows-gnu` clean;
+describe-all byte-identical for the 24 models it covers.
+
+**Left / mind**
+- The mainboard's motors gave no coil current in my runs (SET_STEPPER_ENABLE, FORCE_MOVE Z: z stayed
+  20.0), so the chip settles at 38 C, not the ~53 C meant with motors held; it follows by itself once
+  the H737's motor control runs (another job's uncommitted rotor_steps work). Then c5_board_fans' own
+  curve (54.5-65 C) is reached only with a warm room or hard-working motors - as designed, unverified.
+- TMC2209 DRV_STATUS always says standstill with the hold current (stst 1, cs_actual = IHOLD), also
+  while the extruder moves; a moving driver's stst 0 / IRUN is not modelled.
+- After `scribbler stop` the launch.log said "the emulator of chip eboard ended (exit status: 0)
+  while the printer ran" - the known stop-ordering message (U1 section above), seen at my stop only.
