@@ -1391,12 +1391,12 @@ static void ks_endstop_event(KSim *k, KsTimer *tm)
     int val = ks_endstop_pin(k, o->u.es.pin);
 
     if (!o->u.es.over) {
-        /* a look every rest_ticks */
-        o->u.es.nextwake = tm->t + o->u.es.rest_ticks;
+        /* a look every rest_ticks; the one after the look that matched is kept (endstop_query_state's next_clock) */
         if (!!val != !!o->u.es.pin_value) {
-            ks_timer_set(k, tm, o->u.es.nextwake);
+            ks_timer_set(k, tm, tm->t + o->u.es.rest_ticks);
             return;
         }
+        o->u.es.nextwake = tm->t + o->u.es.rest_ticks;
         o->u.es.over = true;
         o->u.es.left = o->u.es.sample_count;
     } else if (!!val != !!o->u.es.pin_value) {
@@ -1463,7 +1463,15 @@ static void ks_endstop_query_state(KSim *k, const int64_t *a, const uint8_t *dat
     KsObj *o = ks_obj(k, a[0], KO_ENDSTOP);
 
     if (o) {
-        KS_SEND(k, KR_ENDSTOP_STATE, a[0], o->u.es.homing, (uint32_t)(o->tm.at ? o->tm.t : k->now), ks_endstop_pin(k, o->u.es.pin));
+        /*
+         * next_clock: the look after the one that first matched, as the firmware keeps it - the
+         * printer's computer takes the trigger's time as that less rest_ticks (Klipper's
+         * MCU_endstop.home_wait()), so it is where the probe or switch stopped the axis.  Until
+         * 2026-12-04 the chip's time of the question was given once the timer had run out: every
+         * trigger came out as late as Klipper asked, a probe the deeper (the Creator 5's eddy
+         * probe: PROBE_ACCURACY spread 0.006-0.011 mm, single probes to 0.048 mm too deep).
+         */
+        KS_SEND(k, KR_ENDSTOP_STATE, a[0], o->u.es.homing, (uint32_t)o->u.es.nextwake, ks_endstop_pin(k, o->u.es.pin));
     }
 }
 

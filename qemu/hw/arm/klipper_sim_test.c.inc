@@ -465,6 +465,8 @@ static void test_steppers(void)
     CHECK(T.last_edge[20] <= 20045);
     CMD(30003, "endstop_query_state", L(2));
     CHECK(t_last(KR_ENDSTOP_STATE)->v[1] == 0 && t_last(KR_ENDSTOP_STATE)->v[3] == 1);
+    /* next_clock: the look after the one that saw it (Klipper takes the trigger as that less rest_ticks: 20000), not the question's time */
+    CHECK(t_last(KR_ENDSTOP_STATE)->v[2] == 20000 + 250);
 
     /* nobody renews the timeout: it triggers by itself with the reason given for that */
     T.input[30] = 0;
