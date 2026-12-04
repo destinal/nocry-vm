@@ -10737,3 +10737,57 @@ ready: `bin/run.sh u1-perf OUT bins/commit 5 "g:G28" "g:BED_MESH_CALIBRATE PROBE
 Lessons: one `pkill -f` with a pattern naming my view window's command line (against the rules)
 matched only my own shell; kill by PID. Builds on the printer's own CPUs during a measurement
 spoil it - measure, then build.
+
+### Simulated chips on the K1, K1 Max, K1 SE; the fresh K1C's whole self-check passes; what is left (2026-12-04)
+
+Continues "SimpleAF's lost X/Y steps found and fixed" above (same work folder; from 12:53 my `s`
+wrapper runs the INSTALLED emulators of vm/build, bb7c9f4, which carry a95d8be).
+
+**K1 and K1 Max, fresh from firmware 1.3.3.5 (SEEN; `create NAME k1|k1-max adb=on shell=on`, then
+`set chips=simulated network=ethernet fast_heat=on`, first-start pages NOT done):** Klipper ready on
+the first start (the boot loader's handshake answered by all three chips); G28 then G1 to
+(50,50), (200,210) or (250,260) on the K1 Max, (5,3): the carriage at each to 0.2 mm as on the
+K1C; BED_MESH_CALIBRATE by Creality's prtouch, no speed-ups: K1 25 points 0.158..0.229, K1 Max 36
+points (5..295) 0.324..0.442 (both tilted along Y the same way: no Z offset or levelling done on a
+fresh printer); the 3-layer square (fast heating on): complete, no errors - K1 layers
+0.23/0.43/0.63, K1 Max 0.31/0.51/0.71 (mesh-compensated), 16.0 mm a layer, the square at x
+95.2-125.2 y 94.8-124.8. Logs runs/k1-logs, runs/k1max-print. 5b6f6c8 adds k1, k1-max, k1-se to
+simchips::PROVEN (the Hardware dial's Simulated; cargo test green on the committed tree).
+Found on the way: `run-test` on a printer whose first-start pages are not done uploads the file
+but the print never starts (stays "standby"; the K1 waited 10 min) - `scribbler gcode ID
+"SDCARD_PRINT_FILE FILENAME=square.gcode"` started it at once, and run-test then followed it to
+"complete" (K1 Max). Not looked into (Creality's LAN service refusing before the first start?).
+
+**The fresh K1C's self-check on simulated chips (SEEN; scf-k1cf, `create scf-k1cf k1c adb=on
+shell=on`, chips=simulated, NO speed-ups, recipe k1c-stock):** first-start pages, then nozzle
+heating completed, bed heating completed, fans completed, **input shaping completed** (9 m 35 s;
+no key:2000 any more - ec3df53's line_rate), and then the K1C's self-check goes on to **auto
+levelling, completed** (display-server.log: "check the autolevel completed", Seq:6, then
+UI_SET_DEVICE_CONFIG_STATE) - the item no emulated K1C ever reached. The recipe itself FAILED at
+step 21 ("Self-check completed": Ok, touched 6 times): it taps that box right after input
+shaping, as on the old failure path, while the auto levelling (7 min more) was still running.
+So recipe k1c-stock needs a wait for "check the autolevel completed" (optional: when the ringing
+completed) before step 21, and its "about"/note texts' "input shaping: fail" are out of date -
+the golden printers k1c-stock and k1-se-stock were made on the failure path. (First try of the
+recipe failed at step 8, privacy policy Next, 3 touches without the log line; the second try
+passed it - a flake, under host load ~10.) scf-k1cf is off, at the "Self-check completed" box.
+
+**Left, in order (my scope from main):**
+1. The K1 family on the CFS-C line (firmware V1.1.0.27, prtouch_v3) - NOT started. Its three chip
+   files (golden k1max-cfsc-stock's fw/: mcu0_120_G32.bin, noz0_120_G30.bin, bed0_110_G21.bin,
+   version X2000E_V1.1.0.27.20260703) have these commands the engine has no model of: add_step_motor,
+   config_harmonic, enable_harmonic, config_prtouch_pres, config_prtouch_step, start/stop/read_prtouch_pres,
+   start/stop/read/cont_prtouch_step, control_step_freq, set_step_pin_num, quick_ctl_get,
+   quick_ctl_set, get_time_us, config/query_spi_angle, spi_angle_transfer, config/query_thermocouple,
+   config_spi_shutdown, debug_read/write; the nozzle also config_lis2dw, query_lis2dw(_status)
+   (the accelerometer). Which of them the printer.cfg actually uses is to be found from an emulated
+   K1C-CFS-C's tap logs (an/decode.py with the dictionary; the dictionaries are in
+   an/cfsc/*.json) - only those need models; then Creality's prtouch_v3 learnt as prtouch_v2 was
+   (their host module and taps; no code copied).
+2. The BTT Eddy (USB, RP2040 with SimpleAF's btteddy.uf2: Kalico + eddy-ng) simulated
+   (`attach ID btt-eddy` on a SimpleAF K1C; golden eddy-k1c-btteddy): reuse the SV08/U1 job's USB
+   side (klipper_sim_usb.c.inc); prove simulated vs emulated - Klipper ready, the frequency readings,
+   PROBE and a mesh with eddy-ng's calibration as SimpleAF does it. NOT started.
+3. Recipe k1c-stock's wait for the auto levelling (above) - recipes are not mine; told here.
+Printers of mine, all off and kept: scf-saf (SimpleAF K1C, chips=simulated), scf-k1c (k1c-stock),
+scf-k1se, scf-k1, scf-k1max, scf-k1cf (all chips=simulated; fast_heat=on on all but scf-k1cf).
