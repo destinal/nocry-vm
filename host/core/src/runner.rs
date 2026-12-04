@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// The file in the run directory that `Machine::stop` puts there before it quits the emulators:
+/// a chip's emulator ending then is the stop, not a failure to report.
+pub const STOPPING: &str = "stopping";
+
 #[cfg(unix)]
 fn catch_signals() {
     extern "C" fn on_signal(_: libc::c_int) {
@@ -1051,7 +1055,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     // Nothing of this printer runs (see `run`): only then may the files its emulators share be
     // made anew. An emulator keeps the clock file it opened; a new one under it and the two
     // would no longer slow down together.
-    for f in ["world", "clock", "motion.log", crate::cfs::LINK, crate::adblink::STATE_FILE] {
+    for f in ["world", "clock", "motion.log", crate::cfs::LINK, crate::adblink::STATE_FILE, STOPPING] {
         let _ = std::fs::remove_file(run.join(f));
     }
     // ... and the last run's sounds
@@ -1307,6 +1311,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     }
     // a board that updates itself into its other slot (the U1, snapmaker::switch_slot): its restart is watched for
     let mut restarts = crate::snapmaker::RestartWatch::new(m, run);
+    let mut stopping: Option<Instant> = None;
     loop {
         if let Some(st) = children[at].try_wait()? {
             let err = std::fs::read_to_string(run.join("pad.err")).unwrap_or_default();
@@ -1325,6 +1330,14 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         // a printer with a dead controller is not a running printer: it is stopped, with the reason
         for (c, child) in chips.iter().zip(children.iter_mut()) {
             if let Some(st) = child.try_wait()? {
+                // (`stop` quits the chips' emulators before the board's: a stop, not a dead controller;
+                // the board's emulator ends by its own quit, given a few seconds)
+                if run.join(STOPPING).exists() {
+                    if stopping.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(10) {
+                        return Ok(false);
+                    }
+                    continue;
+                }
                 let err = std::fs::read_to_string(run.join(format!("{}.err", c.name))).unwrap_or_default();
                 let why = format!("the emulator of chip \"{}\" ended ({st}) while the printer ran: the printer is stopped. {}", c.name, err.lines().last().unwrap_or(""));
                 return Err(anyhow!(why)); // into the run's log, by the caller

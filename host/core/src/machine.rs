@@ -844,6 +844,8 @@ impl Machine {
     pub fn stop(&self) -> Result<()> {
         // USB sticks the printer may have written to: its Linux is asked to let go of them first
         crate::usb::before_stop(self);
+        // its run is told this is a stop: emulators ending now are not a failure (`runner::STOPPING`)
+        let _ = std::fs::write(self.run_dir().join(crate::runner::STOPPING), b"");
         self.quit_emulators();
         for _ in 0..50 {
             if !self.running() {
