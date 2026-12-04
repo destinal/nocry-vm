@@ -10498,3 +10498,75 @@ its SHAPER_CALIBRATE beside the simulated one; (3) line_rate on the nebula board
 the CFS-C line on simulated chips. Printers simcr10 (chips=emulated), simke (chips=emulated), sk1c
 and su1 stopped, kept. Regression not run: stand-alone tests, chip-check, describe-all (my C changes
 are env-gated traces in printer_boards.c and the board watch in cpu-timers.c).
+
+### Simulated chips: SimpleAF's lost X/Y steps found and fixed - both-edge stepping by Kalico's name (2026-12-04)
+
+Continues "Simulated chips follow-up, resumed" above (same work folder ~/scribbler-work/src/simchipfu-work,
+my emulator in qbuild/, CLI target/ from 2d81464, the `s` wrapper on CPUs 0-4; analysis scripts in
+an/: decode.py - a tap log decoded with a dictionary -, steps.py - the steps Klipper queued per
+stepper between homing events, against the chip's stepper_position answers).
+
+**The cause (a95d8be).** Kalico's dictionaries (SimpleAF's three chips) name the constant
+`STEPPER_STEP_BOTH_EDGE` (today's Klipper's name; also `STEPPER_OPTIMIZED_EDGE`), Creality's
+older Klipper `STEPPER_BOTH_EDGE`. The engine knew only the older name, so with
+`config_stepper invert_step=-1` it made a whole pulse a step - and Klipper had set the TMC2209s
+to step on both edges (dedge, CHOPCONF bit 29), so every step was two microsteps on the
+machine. Klipper's own counts were right (steps.py: the queued steps and the chip's
+stepper_position agree to the step), which is why nothing in the conversation looked wrong;
+the motion.log showed it: the X homing ran first into the Y=0 frame, the Y homing slid the
+carriage across the bed into the X-min/Y-max corner, and there it stayed against the frame
+model's corner (later moves came out a fraction of their length). Every Kalico stepper was
+affected (X, Y, Z on the mainboard, the extruder on the nozzle chip) - SimpleAF prints on
+simulated chips never got far enough to show the extruder. Fix: both names taken; engine test
+`test_both_edge_names` (one edge a step with either name, whole pulses with neither; fails on
+the old engine). The replay comparison could not have found it: it compares the chip's
+messages, not its pins. Engine test 156 checks, PRINTER_BOARDS_TEST 89, both from the committed
+tree.
+
+**SEEN on scf-saf (SimpleAF K1C, all three chips simulated, Kalico):**
+- G28: carriage (114.2, 112.8, 4.907) where Klipper says (114, 113, 5); G1 X50 Y50 -> (50.2,
+  49.8), X200 Y210 -> (200.2, 209.8), X5 Y3 -> (5.2, 2.8). The same printer with EMULATED chips
+  ends its G28 at (114.2, 112.806) too: the 0.2 mm is the frame's give at the sensorless homing,
+  both ways.
+- BED_MESH_CALIBRATE (load cell, no speed-ups): 25 points, every touch at its commanded place
+  (+0.2/-0.2) across the whole bed (9..215 x 9..215), z 0.0713..0.0753 (emulated, same printer:
+  0.073..0.075 on the points compared).
+- Print: run-test of the 3-layer square with START_PRINT (fast heating ON, heat soak off,
+  BED_MESH_PROFILE=default = the mesh just measured): complete, no errors - START_PRINT's own
+  G28 included (the old "Early homing trigger on second home!" gone). Layers 0.11 / 0.31 / 0.51,
+  16.17 / 16.17 / 15.34 mm of filament, the square at x 95.2-125.2, y 94.8-124.8.
+  Logs: runs/fix-print1.
+- The same print with the same printer's chips EMULATED (Kalico firmware in the emulated GD32s;
+  START_PRINT meshing by itself, 25 points 0.0726..0.0768; fast heating ON, heat soak off):
+  complete, layers 0.11 / 0.31 / 0.51, 16.17 / 16.17 mm, the square at the same place. Logs:
+  runs/emu-print3. Simulated and emulated agree to 0.01 mm.
+- Load-cell probing is slow in both cases: the dynamic slow-down sits at 18-20 "printer's computer
+  busy" for as long as a probe is armed (the board watch's armed mode, item 2 of "The watches and
+  a busy host" above; seen before 1637989), so a 25-point mesh took 15-38 minutes at host load
+  8-20, emulated or simulated; G28 1.08 away from probing. Not a simulated-chips matter.
+- Stock K1C on simulated chips unchanged (Creality's dictionaries say STEPPER_BOTH_EDGE: the same
+  path as before): printer scf-k1c from k1c-stock, G28 then G1 X50 Y50 / X200 Y210 / X5 Y3 ->
+  (50.20, 49.80), (200.20, 209.80), (5.203, 2.803), z 5.836.
+
+**Processor time, SimpleAF K1C, Kalico chips** (cpu.py, per cent of one core, 8-30 s, host load
+10-16, the same printer and emulator build; chips pinned with the rest to CPUs 0-4):
+
+| | mcu | nozzle | bed | chips together | board |
+|---|---|---|---|---|---|
+| idle, emulated (1 min after start) | 7.2 | 6.7 | 7.7 | 21.6 | 83 |
+| idle, simulated (after the print, heaters off) | 2.1 | 1.9 | 2.1 | 6.1 | 81 |
+| first layer, emulated | 17.8 | 7.6 | 6.8 | 32.3 | 101 |
+| first layer, simulated | 5.1 | 2.3 | 2.0 | 9.4 | 92 |
+
+Kalico's idle loop sleeps (the emulated chips' 7 % here against the stock firmware's 21-51 % in
+the first table); the simulated chips cost a third to a quarter of the emulated ones. The board
+(SimpleAF's Moonraker and the rest on the MIPS) is most of the cost either way.
+
+**K1 SE on simulated chips (SEEN; printer scf-k1se from k1-se-stock, chips=simulated, fast heating
+for the print):** Klipper ready (all three chips simulated, the K1 family's chip files);
+G28 + G1 X5 Y3 -> (5.197, 2.803), X200 Y210 -> (200.19, 209.80); BED_MESH_CALIBRATE with
+Creality's prtouch, no speed-ups: 25 points at their places (5..215), 0.195..0.226 mm, 187 s;
+the 3-layer square (its own G28, M190/M109): complete, no errors, layers 0.12 / 0.32 / 0.52,
+16.04 / 16.03 mm, x 95.2-125.2 y 94.8-124.8. Logs runs/k1se-print, runs/k1se-logs.
+Printers of mine: scf-saf (chips=simulated again), scf-k1c, scf-k1se - stopped, kept; scf-k1 and
+scf-k1max (fresh from firmware, chips=simulated) - in progress, next note.
