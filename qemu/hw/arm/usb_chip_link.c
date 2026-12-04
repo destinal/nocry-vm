@@ -124,12 +124,17 @@ static void ctl_finish(UsbChipLink *s, int status)
     if (!p) {
         return;
     }
+    p->status = status;
+    p->actual_length = status == USB_RET_SUCCESS && (s->ctl_setup[0] & USB_DIR_IN) ? s->ctl_at : 0;
+    /*
+     * The new address counts once the request is done - after its packet is handed back: a DWC2
+     * (the K1 family's) looks the device up again by the address the packet went to (0) when it
+     * completes, and found none when the new address was set first.
+     */
+    usb_generic_async_ctrl_complete(&s->dev, p);
     if (status == USB_RET_SUCCESS && s->ctl_setup[0] == 0 && s->ctl_setup[1] == USB_REQ_SET_ADDRESS) {
         s->dev.addr = s->ctl_setup[2];
     }
-    p->status = status;
-    p->actual_length = status == USB_RET_SUCCESS && (s->ctl_setup[0] & USB_DIR_IN) ? s->ctl_at : 0;
-    usb_generic_async_ctrl_complete(&s->dev, p);
 }
 
 /* as far as the chip's last word lets it go */
