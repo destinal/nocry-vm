@@ -94,12 +94,12 @@
  },
  "creator5": {
   "name": "Creator 5 mainboard", "soc": "Ingenic X2600", "family": "ingenic-x2600",
-  "emulator": "qemu-system-mipsel", "machine": "creator5", "machine_options": "usb-hub=none",
+  "emulator": "qemu-system-mipsel", "machine": "creator5",
   "uarts": 8, "console": 0, "rotate": null, "tb_size": 1024,
   "image": "flashforge-emmc",
   "data": {"partition": "userdata", "overlay": ""},
-  "networks": {"ethernet": {"nic": "user", "device": "usb-net"}},
-  "usb": {"hub": "none"},
+  "networks": {"ethernet": {"nic": "user", "device": "usb-net,bus=usb-bus.0,port=1.7"}},
+  "usb": {"hub": "usb2", "stick": {"bus": "usb-bus.0"}},
   "shell": null,
   "adb": {"network": true, "guest_port": 5555, "arch": "mips"},
   "chips": {}

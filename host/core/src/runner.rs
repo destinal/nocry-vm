@@ -1360,8 +1360,9 @@ mod tests {
                                                       net_port: Some(8405), net_more: &[(4409, 8701)], adb_port: None, chips: &chips[..1], unwired: &[] }, &mut ends);
         assert!(line(&args).ends_with("-nic user,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:8701-:4409"));
 
-        // the Creator 5: its chips plain (no Creality loader), on ttyS2/4/5/7 in printer.cfg's order; no USB hub;
-        // its network a USB Ethernet adapter (usb-net) with the forwards and adb on it
+        // the Creator 5: its chips plain (no Creality loader), on ttyS2/4/5/7 in printer.cfg's order; the board's
+        // USB 2.0 hub (the emulator's default: no option); its network a USB Ethernet adapter (usb-net) with the
+        // forwards and adb on it, on the hub's last port (the second controller's one port is the Wi-Fi dongle's)
         let c5 = Board::by_id("creator5").unwrap();
         let chips = [chip(0, "eboard", 5), chip(1, "mcu", 2), chip(2, "eheaterboard", 4), chip(3, "levelboard", 7)];
         assert!(line(&chip_args(&c5, &Value::Null, &chips[1], Path::new("/m/fw/mainBoardGD.hex"), &mut ends))
@@ -1369,12 +1370,12 @@ mod tests {
         let settings = json!({"network": "ethernet", "adb": true});
         let (machine, args) = board_args(&c5, &BoardStart { name: "C5", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: Some(8405), net_more: &[], adb_port: Some(5560), chips: &chips, unwired: &[] }, &mut ends);
-        assert_eq!(machine, "creator5,usb-hub=none");
+        assert_eq!(machine, "creator5");
         let l = line(&args);
         assert!(l.contains("-serial chardev:console -serial null -serial unix:pad-mcu.sock -serial null -serial unix:pad-eheaterboard.sock \
                             -serial unix:pad-eboard.sock -serial null -serial unix:pad-levelboard.sock "), "{l}");
         assert!(l.ends_with("-netdev user,id=net0,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,\
-                             hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:5560-:5555 -device usb-net,netdev=net0"), "{l}");
+                             hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:5560-:5555 -device usb-net,bus=usb-bus.0,port=1.7,netdev=net0"), "{l}");
         assert!(!l.contains("-nic"));
     }
 
