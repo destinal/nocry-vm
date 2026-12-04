@@ -10570,3 +10570,92 @@ the 3-layer square (its own G28, M190/M109): complete, no errors, layers 0.12 / 
 16.04 / 16.03 mm, x 95.2-125.2 y 94.8-124.8. Logs runs/k1se-print, runs/k1se-logs.
 Printers of mine: scf-saf (chips=simulated again), scf-k1c, scf-k1se - stopped, kept; scf-k1 and
 scf-k1max (fresh from firmware, chips=simulated) - in progress, next note.
+
+## EXPERIMENTAL: the Creator 5's camera and USB socket as one bulk-only USB device, `usb_composite` (2026-12-04)
+
+**What and why.** On the Creator 5 the camera (scribbler-uvc) sits behind the board's USB 2.0 hub
+(scribbler-usb2-hub) on the first DWC2. The hub's status endpoint is an interrupt endpoint the
+guest keeps queued, and Linux's dwc2 driver unmasks the start-of-frame interrupt (GINTMSK.SOF)
+whenever a periodic transfer is queued: ~7000 USB interrupts a second while the camera streams.
+A DWC2 has one root port, so without a hub only one device fits: `scribbler-composite`
+(qemu/hw/misc/scribbler_composite.c) is ONE device with bulk endpoints only - the camera
+(scribbler_uvc.c's UvcCam, scribbler_uvc.h; VideoControl without its status endpoint, bulk IN 3,
+the camera's strings and id 1d6b:0102, so "Integrated Camera: Integrated C" stays) and a card
+reader (QEMU's usb-storage BOT: the device is a usb-storage-dev; bulk IN 1 / OUT 2; one removable
+SCSI disk). Off by default, less faithful, opt-in per printer: `scribbler set ID usb_composite=on`
+or the Tweaks tab ("EXPERIMENTAL: camera and USB socket as one device (no hub)"; it shows among
+"Tweaks on" and run-test's speed-ups). Only on boards with boards.json "usb": {"composite": [...]}
+(the Creator 5 / 5 Pro); refused elsewhere.
+
+- Start (runner.rs, composite.rs): machine option usb-hub=none, `-device scribbler-composite,bus=
+  usb-bus.0,port=1,serial=SCRIBBLERUSBC,chardev=cam-cam,res,fps,identity,drive=usbslot,
+  functions=camera,,storage,id=cam` (id = the camera's name: its status and the run process's
+  "hello" as before); the first stick's -drive as id=usbslot (an empty `-drive if=none,id=usbslot`
+  without one). Refused at start, with the reason, when another device would be on usb-bus.0
+  (network=ethernet's usb-net at 1.7, a mod's, a PC device); a second camera or stick is left out
+  and said. The camera cannot be attached/detached/changed while running (stop, change, start).
+- Sticks while running (usb.rs hooks): one at a time. Plug = the device out of its port (QEMU's
+  "attached", settable on this device), blockdev-change-medium, back in; unplug = out, eject
+  (force), back in. Why the re-plug: the printers' kernels poll no removable media
+  (events_poll_msecs -1, mdev has no sd rules), so a pure medium change stays unseen (sda size 0)
+  until something opens /dev/sda. At attach the device resets the reader's disk (else the stale
+  "medium not present" unit attention makes sd's probe take it as empty: seen, sda1 missing).
+  The guest's disk is found by the device serial SCRIBBLERUSBC (mounts/let_go).
+- The device refuses net/serial/hid/hub (interrupt endpoints), audio (isochronous) and
+  transfer=iso.
+
+**Measured** (comp-c5: Creator 5 Pro from pr1/c5pub/img/c5-emmc-oc-installed.img, chips=pr1/ocfw,
+adb=on, Wi-Fi; my emulator build WITH the DWC2 irq-level fix; OpenCreator's ustreamer 1280x720 at
+30 fps plus one /stream client; 30 s windows, back to back; host load 7-20; CPUs 10-14;
+fast_heat on - nothing heated):
+
+| | hub (default) | composite |
+|---|---|---|
+| board emulator, % of a core | 92, 98, 103 (107 while the guest was slowed to 1.22) | 67, 70 (63, 64 in an earlier run) |
+| OTG interrupts / s (guest) | 7076, 7216, 7360, 7666 | 89-90 |
+| GINTMSK (SOF bit 3) | 0xf300080e (on) | 0xf3000806 (off) |
+| camera frames sent / ustreamer captured_fps | 29.5-29.9 / 29.8-30 | 29.8-30 / 29.9-30 |
+| speed factor (wall/guest) | 1.00-1.01 (1.22 once) | 1.00-1.01 (2.21, 1.27 in a window when host load jumped to 20) |
+| G28 (wall, twice in a row) | 114 / 71 s, later 41 / 49 s | 94 / 68 s, later 78 / 58 s |
+
+- So: ~30 points of a core less for the board emulator and the SOF interrupt storm gone, at
+  equal camera rate. The speed factor and G28 are dominated by the host's load (other jobs); no
+  G28 difference can be read from these. Worth keeping? It saves about a third of a core per
+  streaming Creator 5, at the cost of faithfulness (one device, card-reader sticks, a 1-3 s camera
+  gap at each stick plug/unplug). The owner's call.
+- Sticks: 10/10 + 3/3 unplug/plug cycles of a folder stick with a G-code while ustreamer streamed:
+  sda1 back each time, md5 of the file equal, 0 oopses; ustreamer offline/low for ~1-3 s per
+  re-plug and back at 30 by itself. At a start with the stick in: sda1 at boot. NOTE (both
+  modes): nothing on this OpenCreator image mounts a stick (no mdev rule for sd*): `usb ID plug
+  ... wait` says "the kernel saw it (sda)", not mounted - also with the hub.
+- K1C regression (option off; comp-k1c from golden k1c-stock, my build): hub 1-1 with the stick
+  at 1-1.1 (automounted /tmp/udisk/sda1, 20 MB sha256 equal) and the camera at 1-1.2; identity
+  changed to creality while running (unplug/replug path): /tmp/.cam_version manufactory CCX2F3299
+  000100, cam_app streamed 41-63 frames then stopped - the same with the installed emulator (A/B);
+  stock mjpg_streamer's snapshot fails with both. The Creator 5's hub-mode runs above are the
+  refactored scribbler-uvc streaming 30 fps behind the hub. `usb_composite=on` on a K1C: refused.
+- Found on the way: the shared tree's hw/usb/hcd-dwc2.c lacked 6ce558a's irq-level fix (main has
+  since updated it): without it, hub mode lost the OTG interrupt (0 IRQs for a whole boot once;
+  frozen at ~32k another time).
+
+**Checks**: cargo test green (233 + 15 + 7 + 2 + 2; also on the committed tree alone),
+`cargo check --target x86_64-pc-windows-gnu` clean, describe-all 24 files byte-identical vs
+ddab4dc, the camera's stand-alone test, PRINTER_BOARDS_TEST 89/89, KLIPPER_SIM_TEST 156/156; the
+committed tree (git archive 4f18b29 + its patch on pristine 11.1.3) builds all four emulators, each
+with scribbler-composite and scribbler-uvc. Nothing installed: the shared tree needs the meson
+line (build.sh adds it to an already-patched tree).
+
+**Remove it cleanly** (if the owner decides against it): host - composite.rs and its `mod` line
+in lib.rs, the hooks marked "composite" in usb.rs (start, in_printer, guest_serial, plug_with,
+attach, mounts, unplug, before_stop), webcam.rs (start_args, plug_now, unplug_now, `device` back
+to private), runner.rs (two blocks), machine.rs (one arm), Board::usb_composite and its doc line,
+boards.json creator5 "composite", the tweak in tweaks.json; QEMU - scribbler_composite.c, its line
+in the patch's hw/misc/meson.build section and build.sh's block. The UvcCam refactor of
+scribbler_uvc.c can stay (scribbler-uvc's descriptors are unchanged). Printers with
+usb_composite=on in machine.json: `set` then refuses the key; delete it from their settings.
+
+Commits: 76da24e (UvcCam), a4f348b (scribbler-composite), 4f18b29 (usb_composite), and this
+section. Work files: ~/scribbler-work/composite-job/ (qemu-src + qbuild: private mipsel/arm build;
+qbin: SCRIBBLER_QEMU; repo/: private copy; committed/: the committed tree and its build;
+bin/measure.sh, cycle.sh, gap.sh, hmp.py; gap-*.log). Printers of this job: comp-c5
+(usb_composite=on, stick1 "COMPTEST" remembered) and comp-k1c - stopped, kept for a recheck.
