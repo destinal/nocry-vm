@@ -10432,3 +10432,69 @@ back to stock hardware, printer.cfg original, its hw-backups/ and the .hw-* file
 the window, scripts/kq.py = G-code and objects/query to Klipper's socket, run on the printer).
 
 Commits: 734877e (core + CLI), 9151430 (window + ffi), e6bfd6d (the start note), and this section.
+
+## Simulated chips, second job, third part: the CR-10 SE's "Communication timeout during homing z" (2026-12-05)
+
+Continues "Simulated chips, second job, resumed" above. CPUs 5-9; printers simcr10 (now chips=emulated,
+the stock all-emulated CR-10 SE) and sk1c (from k1c-stock); private builds in
+~/scribbler-work/src/simchip2-work (qbuild arm, mbuild mipsel, ct/ = git archive HEAD + the patch on a
+local clone of pristine 11.1.3, all four emulators).
+
+**The user's bug (key21 on the stock CR-10 SE) is the board's watch, not the CR-Touch.** Commit 1637989
+(not pushed, not installed into vm/build when this was written; main holds it until it is reviewed).
+- Lead (a) ruled out: the emulated tool head's control pulses measure exactly 649 / 1164 / 1474 us
+  (SCRIBBLER_WIRE_DEBUG now logs each width in touch_control()); pin down, touch mode and pin up are
+  all taken. The "triggered 46 us after the start" of the last handoff is bltouch's verify_state(False)
+  after pin_up (endstop_home pin_value=0, a one-chip trsync): it succeeding, not a fault.
+- Lead (c): Creality's klippy is stock Klipper here - key21 is any trsync of the homing ending with
+  reason 2 (a chip's own expiry); two chips get TRSYNC_TIMEOUT 25 ms, one chip 250 ms. On the CR-10 SE
+  the CR-Touch is on the tool head's chip and Z on the mainboard's: 25 ms, renewed by the board each
+  time a chip reports (every 10 ms), from the other chip's report.
+- What fails (SCRIBBLER_KW_TRACE now also writes each trsync report and renewal with the time left,
+  the factor and the board's busy figure): with other work on the host, the pad's vCPUs are not halted
+  but wait 5-19 ms of each 10 on the host's run queue (schedstat). 1412d97's discount counted them at a
+  third, board_pct stayed near 2, Klipper's renewal came 30+ ms (host) late, and the chip's own guard
+  (kw_*) got to 20 only as the deadline passed.
+- Fix (system/cpu-timers.c, board_watch_thread): while deadlines are open on two chips or more
+  (ClockShared.armed has 2+ bits), the board counts as busy whether it computes or waits for the host,
+  and when busy with less CPU than its running processors would take (share per mille), the factor
+  goes up at once by 1000/share (was +10 % a step). One chip's deadline and nothing armed: as before.
+- Seen (3 busy loops on CPUs 5-9, the all-emulated CR-10 SE, G28 Z x8 after a warm-up G28): before 18
+  key21 in 8 (70-130 s each with retries); "starved counts as busy" alone 18 in 6; the share step 3 in 6;
+  the share step for every deadline 0 in 8 (37-52 s); as committed (two chips or more only) 0 in 5
+  (43-67 s). Limited to 2+ chips to leave one-chip homings exactly as before (a K1C's whole G28 arms one
+  chip only). (A K1C G28 under 6 busy loops measured 233 s vs 100 s at first, but the same 230 s again
+  with the K1C's path unchanged by construction: host-load noise, not the change.)
+- U1 (su1 from u1-stock), no busy loops, installed emulators vs this build, alternating: G28 92 s / 93 s,
+  122 s / 122 s - no wall-time cost. Its G28 does arm 2+ chips (1400-2700 of ~10000 windows): the mean
+  factor while so armed 2.19 / 3.65 and 2.17 / 5.04 (installed / this). No error either way. A U1 G28 of
+  249 s seen once with this build was load (the host at 13-29 throughout).
+- Not done: the Creator 5 A/B main asked for (c5small-plain was handed to me for it; left off,
+  untouched). Next job: G28 A/B on it, installed vs this build, as for the U1 (u1ab.sh in the work folder
+  takes ID TAG BUILD-FOLDER; its awk summary needs gawk - use the python lines in this section's
+  notes or tools/clockwatch.py's .cw columns: t busy mean board_pct armed chips_pct factor).
+- At low load (no speed-ups but fast_heat on): G28, Z_OFFSET_AUTO (z_offset 1.356), BED_MESH_CALIBRATE
+  49 points saved - one "Communication timeout during homing probe" in the mesh, recovered by Creality's
+  probe retry. A failure of the other kind remains: the board busy computing (not starved, share ~1)
+  for 30-60 ms, +10 % a step too slow, or the board idle while a renewal is owed (a first homing after
+  the start, rec/kwt3 at 1796406625.97). The chip-side guard (printer_boards.c kw_tick: it slows only
+  once left < span, then span/left) reaches 20 too late for a 25 ms window; that is the lag/deadline
+  control's (the speed job's) - a guard that starts when a renewal is overdue rather than when the time
+  left is below the span, or holds a floor through a two-chip homing, is the next thing to try.
+- K1C (sk1c from k1c-stock) under 6 busy loops: idle factor mean 1.48 with the change, 1.49 without,
+  never at 19-20 (1412d97 kept). KE (simke, now chips=emulated): G28 78 s, PROBE z=0.000.
+- The shared QEMU tree did not build for a while (the composite-USB job's scribbler_uvc.h not linked);
+  my builds were from ct/ (git archive HEAD + the patch on a local clone of pristine 11.1.3), which also
+  shows the regenerated patch applies. ct/work/build has all four emulators of 1637989 (gtk off).
+- Once seen, not since: Creality's klippy "OrderedDict mutated during iteration" in tmc.py
+  _init_registers (a stepper enable during G28, a reactor switch while the register dict changes) -
+  Klipper's own race under unusual timing, shut the printer down once (rec/cr10-emu-busy3-fix3.txt).
+- Tools in the work folder: tools/clockwatch.py (the clock file's board figures every 10 ms),
+  zloop.sh (N x G28 Z, key21 counted), busyab.sh / k1cload.sh (busy loops pinned to 5-9, stopped when
+  an owner's printer runs), tools/patchsec.py (one file's section of the QEMU patch regenerated).
+
+**Still left** (unchanged from the section above): (2) a clean emulated CR-10 SE recording + replay and
+its SHAPER_CALIBRATE beside the simulated one; (3) line_rate on the nebula board; (6) the K1 family on
+the CFS-C line on simulated chips. Printers simcr10 (chips=emulated), simke (chips=emulated), sk1c
+and su1 stopped, kept. Regression not run: stand-alone tests, chip-check, describe-all (my C changes
+are env-gated traces in printer_boards.c and the board watch in cpu-timers.c).
