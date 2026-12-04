@@ -106,6 +106,7 @@ enum {
     KR_MANUAL_PRES, KR_MANUAL_STEPS,
     KR_BULK_DATA, KR_BULK_STATUS, KR_LCP_STATE,     /* the newer form of a sensor's stream; Kalico's load cell probe */
     KR_CANBUS_STATUS,                               /* a chip on CAN (klipper_sim_can.c.inc) */
+    KR_ACK_PRTOUCH, KR_PR3_PRES, KR_PR3_STEP, KR_PR3_STEP_CNT,     /* prtouch_v3 (klipper_sim_prtouch3.c.inc) */
     KR_DEBUG_RESULT,
     KR_C5_TMC, KR_TRIGGER_THRESHOLD, KR_PARAM_VALUE, KR_PEEL_DATA, KR_PA_VALUE,      /* klipper_sim_c5.c.inc */
     KR_MCLIB_STATUS, KR_MCLIB_SLIP, KR_MCLIB_TIMING, KR_MCLIB_TIMING_RUN, KR_MCLIB_QUALITY,
@@ -146,6 +147,10 @@ static const struct { const char *name, *args; } ks_rsps[KR_N] = {
     [KR_BULK_STATUS] = { "sensor_bulk_status", "oid clock query_ticks next_sequence buffered possible_overflows" },
     [KR_LCP_STATE] = { "load_cell_probe_state", "oid is_homing_trigger trigger_ticks" },
     [KR_CANBUS_STATUS] = { "canbus_status", "rx_error tx_error tx_retries canbus_bus_state" },
+    [KR_ACK_PRTOUCH] = { "ack_prtouch", "oid err expar0 expar1" },
+    [KR_PR3_PRES] = { "resault_prtouch_pres", "oid tri_chxs buf_len ch idx len ticks* datas*" },
+    [KR_PR3_STEP] = { "resault_prtouch_step", "oid buf_len idx len ticks* datas*" },
+    [KR_PR3_STEP_CNT] = { "resault_prtouch_step_cnt", "oid cnt_x cnt_y cnt_z" },
     [KR_DEBUG_RESULT] = { "debug_result", "val" },
     [KR_C5_TMC] = { "c5_tmc_uart_response", "bus read*" },
     [KR_TRIGGER_THRESHOLD] = { "trigger_threshold", "threshold" },
@@ -164,6 +169,7 @@ static const struct { const char *name, *args; } ks_rsps[KR_N] = {
 enum { KO_NONE, KO_DIGITAL_OUT, KO_STEPPER, KO_ENDSTOP, KO_TRSYNC, KO_ANALOG_IN, KO_TMCUART, KO_SPI, KO_ADXL,
        KO_BUTTONS, KO_COUNTER, KO_NEOPIXEL, KO_FANCHECK, KO_PRES, KO_ZSTEP,
        KO_HX711S, KO_LCP, KO_SOS,       /* klipper_sim_kalico.c.inc */
+       KO_PRES3, KO_STEP3,              /* klipper_sim_prtouch3.c.inc */
        KO_PWM, KO_LIS2DW, KO_MCLIB };   /* klipper_sim_c5.c.inc */
 
 typedef struct KsQueued {               /* a queue_digital_out not yet begun */
@@ -314,6 +320,7 @@ struct KsObj {
             int32_t safety_min, safety_max, tare, grams_per_count;
             uint32_t trigger_grams, trigger_ticks;
         } lcp;
+        struct KsPr3 *pr3;                      /* either half of prtouch_v3 (klipper_sim_prtouch3.c.inc) */
         struct {                                /* its filter: second-order sections */
             int max, n, int_bits;
             int32_t raw[4][5];
@@ -357,6 +364,7 @@ struct KSim {
     bool both_edge;
     bool too_close_prints;              /* "Timer too close" is a line the firmware prints, not a reason to stop */
     int too_close_id;
+    bool too_close_args;                /* ... with the clocks: "Timer too close waketime = %u,timer_read_time = %u" (the CFS-C line) */
     const uint8_t *blob;                /* identify's data: the dictionary compressed, as the firmware has it */
     uint32_t blob_len;
     /* the line */
@@ -726,9 +734,14 @@ static bool ks_too_close(KSim *k, uint64_t clock)
         ks_say(k, "late: \"%s\" came %.3f ms after what it schedules", k->doing ? k->doing : "?", (double)(k->arrived - clock) * 1000 / k->freq);
     }
     if (k->too_close_prints) {
-        uint8_t m[4];
+        uint8_t m[16];
+        int n = ks_put_vlq(m, k->too_close_id);
 
-        ks_send_block(k, m, ks_put_vlq(m, k->too_close_id));
+        if (k->too_close_args) {
+            n += ks_put_vlq(m + n, (uint32_t)clock);
+            n += ks_put_vlq(m + n, (uint32_t)k->arrived);
+        }
+        ks_send_block(k, m, n);
         return true;
     }
     ks_shutdown(k, "Timer too close");
@@ -832,6 +845,8 @@ static void ks_obj_free(KsObj *o)
         free(o->u.st.q);
     } else if (o->kind == KO_NEOPIXEL) {
         free(o->u.neo.data);
+    } else if (o->kind == KO_PRES3 || o->kind == KO_STEP3) {
+        free(o->u.pr3);
     }
     free(o);
 }
@@ -2157,6 +2172,7 @@ static const struct KsCmd {
     { "query_fancheck", "oid which_fan", ks_query_fancheck },
     KS_PRTOUCH_COMMANDS
     KS_KALICO_COMMANDS
+    KS_PRTOUCH3_COMMANDS
     KS_C5_COMMANDS
 };
 #define KS_NCMDS    ((int)(sizeof(ks_cmds) / sizeof(ks_cmds[0])))
@@ -2428,9 +2444,10 @@ static void ks_dict_leaf(void *ctx, int depth, char key[4][192], int index, cons
         size_t len = strcspn(key[1], " ");
 
         if (!strcmp(key[0], "output")) {
-            if (!strcmp(key[1], "Timer too close")) {
+            if (!strcmp(key[1], "Timer too close") || !strcmp(key[1], "Timer too close waketime = %u,timer_read_time = %u")) {
                 k->too_close_prints = true;
                 k->too_close_id = id;
+                k->too_close_args = key[1][15] != 0;
             }
             return;
         }

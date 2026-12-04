@@ -875,6 +875,55 @@ static void test_probe_adc(void)
     CHECK(T.pin[80] == 1);
 }
 
+/* prtouch_v3 (the CFS-C line): the records packed as an emulated bed chip packed them; the touch rule */
+static void test_prtouch3(void)
+{
+    static const uint32_t ticks[10] = { 3601716235u, 3602624491u, 3603532747u, 3604441003u, 3605349437u, 3606257693u,
+                                        3607165949u, 3608074205u, 3608982461u, 3609890717u };
+    static const int32_t vals[10] = { 175, 187, 218, 224, 225, 187, 179, 178, 110, 100 };
+    static const uint8_t want_t[] = { 0x09, 0x02, 0xaa, 0xab, 0x0b, 0xd4, 0xad, 0xd6, 0xe0, 0xdb, 0x0d, 0xe0, 0xdb, 0x0d, 0xe0, 0xdb,
+                                      0x0d, 0x92, 0xdc, 0x0d, 0xe0, 0xdb, 0x0d, 0xe0, 0xdb, 0x0d, 0xe0, 0xdb, 0x0d, 0xe0, 0xdb, 0x0d };
+    static const uint8_t want_d[] = { 0x09, 0x00, 0x00, 0x01, 0xaf, 0x00, 0x0c, 0x1f, 0x06, 0x01, 0xda, 0xf8, 0xff, 0xbc };
+    static KSim kk;
+    static struct KsPr3 p;
+    uint8_t t[400], d[400];
+    int tl, dl, len, i, hit = -1;
+
+    /* the ninth makes it more than 41 bytes and goes with them */
+    len = ks_pr3_pack(ticks, vals, 0, 10, t, &tl, d, &dl);
+    CHECK(len == 9 && tl == (int)sizeof(want_t) && dl == (int)sizeof(want_d) && !memcmp(t, want_t, tl) && !memcmp(d, want_d, dl));
+    /* the last message: one more than there are, as the firmware says it */
+    CHECK(ks_pr3_pack(ticks, vals, 8, 10, t, &tl, d, &dl) == 3 && t[0] == 2 && d[0] == 2);
+    /*
+     * a steady reading, then a press of 7000 counts a reading: touched at the fourth rising reading
+     * (the third newest, after the trim, must be 9000 or more; then 9500 and 10000).  The press comes
+     * after 200: the first readings of a probing are filtered against an empty line and stand high in
+     * the record for 64 more, which turns the record over (its oldest above its newest)
+     */
+    p.nch = 1;
+    p.hftr = 1000;
+    p.tftr = 5;
+    p.k = 0.8f;
+    p.min_hold = 9000;
+    p.max_hold = 15000;
+    p.add_hold = 500;
+    p.dead = 64;
+    for (i = 0; i < 220 && hit < 0; i++) {
+        if (ks_pr3_reading(&kk, &p, 0, 83000 + (i >= 200 ? 7000 * (i - 199) : 0) + (i & 1) * 40)) {
+            hit = i;
+        }
+    }
+    CHECK(hit == 203);
+    /* no touch on a steady reading however long */
+    memset(&p.ch[0], 0, sizeof(p.ch[0]));
+    for (i = 0, hit = -1; i < 300 && hit < 0; i++) {
+        if (ks_pr3_reading(&kk, &p, 0, 83000 + (i % 3) * 50)) {
+            hit = i;
+        }
+    }
+    CHECK(hit < 0);
+}
+
 #include "klipper_sim_c5_test.c.inc"
 
 int main(void)
@@ -892,6 +941,7 @@ int main(void)
     test_no_model();
     test_probe();
     test_probe_adc();
+    test_prtouch3();
     test_c5();
     printf("%d checks, %d failed\n", t_checks, t_failed);
     return t_failed != 0;

@@ -543,3 +543,6 @@ static void ks_manual_get_steps(KSim *k, const int64_t *a, const uint8_t *data, 
     { "read_swap_prtouch", "oid", ks_read_swap_prtouch }, \
     { "start_step_prtouch", "oid dir send_ms step_cnt step_us acc_ctl_cnt low_spd_nul send_step_duty auto_rtn", ks_start_step_prtouch }, \
     { "manual_get_steps", "oid index", ks_manual_get_steps },
+
+/* the CFS-C line's probe (prtouch_v3) and the tunes its chips play on the motors */
+#include "klipper_sim_prtouch3.c.inc"
