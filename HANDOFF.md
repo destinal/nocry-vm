@@ -10232,3 +10232,23 @@ stall-c5 (`create ... c5-emmc.img chips=ocfw adb=on`), u1-perf (u1-stock). Nothi
    chip emulators did the same on a short SIGSTOP (2026-12-01).
 4. Lesson: my first sync script wrote through symlinks in a private tree into the shared checkout
    (2026-12-03 23:46); bin/sync-head.sh now refuses links.
+
+### Simulated chips follow-up, resumed 2026-12-04: the SimpleAF "Early homing trigger" traced further
+
+Rebuilt from 2d81464 (my emulator and CLI in ~/scribbler-work/src/simchipfu-work, CPUs 0-4).
+On the same printer (scf-saf, from k1c-simpleaf), EMULATED chips home twice cleanly and end at
+the centre (114, 113, z 4.9) after G28, as SimpleAF's safe_z_home says. With SIMULATED (Kalico)
+chips, G28 reports no error and Klipper believes the toolhead is at (114, 113, 5) (GET_POSITION),
+but the simulator's carriage stays in the X/Y home corner (-0.8, 226.3, z 9.9); a later
+G1 X50 Y50 moved it only (-4.7, -4.6) instead of (-64, -63). So after sensorless X/Y homing on
+a simulated Kalico mainboard most X/Y steps do not reach the machine - the mesh "worked" only
+because every probe was taken in the corner of a flat bed, and the print's next G28 starts
+pressed against the frame: "needs rehome", then "Early homing trigger on second home!".
+Suspects, in order: (1) the engine's need_reset after stepper_stop_on_trigger (moves dropped
+until reset_step_clock) - how Kalico orders reset_step_clock against its first queue_step after
+a homing; (2) Kalico's both-edge stepping (config_stepper invert_step / STEPPER_BOTH_EDGE=1)
+against the drivers' dedge as SimpleAF configures it; (3) a difference between Creality's and
+Kalico's set_next_step_dir / queue_step sequencing. A tap log of the emulated chip's mcu line
+through the same G28 + G1 (the replay comparison, tools/simchip-replay.py) is the next tool.
+The stock K1C on simulated chips is not affected (its prints land where they should).
+scf-saf is stopped and kept (chips=simulated).
