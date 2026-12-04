@@ -65,6 +65,8 @@
 #define FLASH_SIZE      (1024 * KiB)        /* the "G" of GD32H737xG */
 #define ITCM_SIZE       (64 * KiB)
 #define DTCM_BASE       0x20000000
+#define SYSMEM_BASE     0x1ff00000          /* the system memory (boot loader, factory data): the Creator 5's */
+#define SYSMEM_SIZE     (128 * KiB)
 #define DTCM_SIZE       (64 * KiB)
 #define AXI_BASE        0x24000000
 #define AXI_SIZE        0x000b0000
@@ -152,7 +154,7 @@ enum { PAGE_NONE, PAGE_TIMER, PAGE_USART, PAGE_ADC, PAGE_KEEP_TRIGSEL, PAGE_DMA,
 
 struct GD32H7 {
     GD32State *chip;
-    MemoryRegion itcm, itcm_alias, dtcm, axi, io_apb, io_fmc, io_ahb4, io_mpu, io_demcr;
+    MemoryRegion itcm, sysmem, dtcm, axi, io_apb, io_fmc, io_ahb4, io_mpu, io_demcr;
     uint32_t mpu_ctrl, mpu_rnr, mpu_rbar[MPU_REGIONS], mpu_rasr[MPU_REGIONS], demcr;
     AddressSpace as;
     uint8_t page_kind[APB_SIZE / 0x400], page_index[APB_SIZE / 0x400];
@@ -973,10 +975,9 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
     g_autofree char *n_dtcm = g_strdup_printf("%s.dtcm", name), *n_axi = g_strdup_printf("%s.axi-sram", name);
     g_autofree char *n_apb = g_strdup_printf("%s.apb", name), *n_fmc = g_strdup_printf("%s.fmc", name);
     g_autofree char *n_ahb4 = g_strdup_printf("%s.ahb4", name), *n_as = g_strdup_printf("%s.memory", name);
-    g_autofree char *n_itcm_alias = g_strdup_printf("%s.itcm-alias", name);
+    g_autofree char *n_sysmem = g_strdup_printf("%s.sysmem", name);
     int i;
 
-    QEMU_BUILD_BUG_ON(ITCM_SIZE < 0xf7c4);
     s->h7 = h;
     h->chip = s;
     memory_region_init_rom(&s->flash, NULL, n_flash, FLASH_SIZE, &error_fatal);
@@ -985,21 +986,22 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
     memory_region_add_subregion(&s->mem, 0, &h->itcm);
     if (s->h7_creator5) {
         /*
-         * The Creator 5's (only there, so the K3's chip stays as it was): ITCM's alias at
-         * 0x1FF00000 - the firmware copies its code to ITCM at 0 and runs it there, and the
-         * Creator 5's Kalico build also writes data through 0x1FF00000 (without it a bus fault,
-         * which c5_mainboardgd_fault.c reports) - and in it the factory calibration of the
-         * temperature sensor at 0x1FF0F7C0/C2: the converter's reading at 25 C and at -40 C,
-         * 12 bits of 3.3 V (1650, 1100: values a GD32H737 leaves the factory with, not read from a
-         * chip).  Kalico's temperature_mcu takes its slope from them; both the same would be a
-         * division by zero there.
+         * The Creator 5's (only there, so the K3's chip stays as it was): the chip's system
+         * memory at 0x1FF00000, read only - its factory boot loader is not modelled (0xff), but
+         * the temperature sensor's factory calibration is in it at 0x1FF0F7C0/C2: the
+         * converter's reading at 25 C and at -40 C, 12 bits of 3.3 V (1650, 1100: values a
+         * GD32H737 leaves the factory with, not read from a chip).  Kalico's temperature_mcu
+         * reads them for its slope (both the same: a division by zero; nothing there: the
+         * firmware's bus fault, which c5_mainboardgd_fault.c reports).
          */
-        uint8_t *itcm = memory_region_get_ram_ptr(&h->itcm);
+        uint8_t *sys;
 
-        memory_region_init_alias(&h->itcm_alias, owner, n_itcm_alias, &h->itcm, 0, ITCM_SIZE);
-        memory_region_add_subregion(&s->mem, 0x1ff00000, &h->itcm_alias);
-        stw_le_p(itcm + 0xf7c0, 1650);
-        stw_le_p(itcm + 0xf7c2, 1100);
+        memory_region_init_rom(&h->sysmem, owner, n_sysmem, SYSMEM_SIZE, &error_fatal);
+        memory_region_add_subregion(&s->mem, SYSMEM_BASE, &h->sysmem);
+        sys = memory_region_get_ram_ptr(&h->sysmem);
+        memset(sys, 0xff, SYSMEM_SIZE);
+        stw_le_p(sys + 0xf7c0, 1650);
+        stw_le_p(sys + 0xf7c2, 1100);
     }
     memory_region_init_ram(&h->dtcm, NULL, n_dtcm, DTCM_SIZE, &error_fatal);
     memory_region_add_subregion(&s->mem, DTCM_BASE, &h->dtcm);
