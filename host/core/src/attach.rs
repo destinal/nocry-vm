@@ -339,6 +339,8 @@ fn plug_now(m: &Machine, a: &Value) -> Result<()> {
     let board = m.board()?;
     let pad = m.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer's emulator does not answer"))?;
     let d = device(m, &board, &m.run_dir(), a, false)?;
+    // (composite: EXPERIMENTAL usb_composite - no hub for a second device)
+    crate::composite::refuse_live(m, d["bus"].as_str(), &format!("the adapter {}", text(a, "name")))?;
     ask(&pad, "device_add", d).map(|_| ()).map_err(|e| {
         let t = format!("{e:#}");
         if (t.contains("scribbler-usb-serial") || t.contains("scribbler-usb-can")) && (t.contains("not a valid device") || t.contains("not found")) {
@@ -706,6 +708,10 @@ pub fn attach(m: &mut Machine, what: &str, words: &[&str], say: &dyn Fn(&str)) -
             say(&format!("{name}: a {} ({}) is plugged into the USB socket; the printer sees it now", text(&ad, "name"), text(&cat["chips"][&chip], "name")));
         } else {
             say(&format!("{name}: a {} ({}), in the USB socket when the printer is started", text(&ad, "name"), text(&cat["chips"][&chip], "name")));
+            // (composite: EXPERIMENTAL usb_composite - a start refuses it: said now)
+            if crate::composite::on(m) {
+                say("note: usb_composite is on - the printer will not start with this adapter (no hub for it): scribbler set ID usb_composite=off, or detach it");
+            }
         }
         adapters.push(a.clone());
         store(m, adapters, units)?;

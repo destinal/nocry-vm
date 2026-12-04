@@ -319,6 +319,10 @@ fn attach_eddy(m: &mut Machine, what: &str, t: &Value, mut probes: Vec<Value>, w
     if !eddy_firmware(t).is_file() {
         say(&format!("note: {}", eddy_missing(t)));
     }
+    // (composite: EXPERIMENTAL usb_composite - a start refuses its cable: said now)
+    if crate::composite::on(m) {
+        say("note: usb_composite is on - the printer will not start with the Eddy's USB cable (no hub for it): scribbler set ID usb_composite=off, or detach it");
+    }
     for (what, section) in built_in(m) {
         say(&format!("built in, and kept: {what} - {section}"));
     }

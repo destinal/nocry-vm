@@ -395,7 +395,10 @@ pub fn plug(m: &mut Machine, what: &str, keep: bool, force: bool, say: &dyn Fn(&
     let p = json!({"slot": slot, "id": format!("{:04x}:{:04x}", d.vendor, d.product), "name": d.name, "bus": d.bus, "port": d.port, "keep": keep});
     if m.running() {
         let pad = m.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer's emulator does not answer"))?;
-        if let Err(e) = ask(&pad, "device_add", device_arguments(m, &p)?) {
+        let args = device_arguments(m, &p)?;
+        // (composite: EXPERIMENTAL usb_composite - no hub for a second device)
+        crate::composite::refuse_live(m, args["bus"].as_str(), &shown)?;
+        if let Err(e) = ask(&pad, "device_add", args) {
             let text = format!("{e:#}");
             if text.contains("not a valid device model") {
                 bail!("this printer's emulator was built without libusb: this computer's USB devices cannot be given to it");
