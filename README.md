@@ -658,6 +658,7 @@ scribbler attach ID webcam pos=245,-45,30 look=110,110,-60 fov=70 res=1280x720 f
 scribbler attach ID webcam name=cam pos=...       # move or turn it (the picture follows at once)
 scribbler attach ID webcam on=head pos=30,-20,10 look=0,0,0      # a nozzle camera
 scribbler attach ID webcam identity=creality      # the K1 family's stock camera service takes it
+scribbler attach ID webcam identity=flashforge    # named as the Creator 5's camera ("Integrated Camera")
 scribbler attach ID                               # streaming or not, frames, drawn by GPU or software
 scribbler detach ID cam
 ```
@@ -680,6 +681,14 @@ scribbler detach ID cam
   Creality's camera modules; `identity=creality` makes the camera answer as one. SimpleAF's
   ustreamer and other mainline set-ups (crowsnest, mjpg-streamer) take any UVC camera. The
   Snapmaker U1's stock camera service uses its built-in camera only.
+- **Creator 5 and Creator 5 Pro**: made with their own camera (`create` plugs it in: 1280x720 at
+  30, low on the front left looking across the bed at the docks, `identity=flashforge` - the
+  name FlashForge's software looks for); OpenCreator streams it on the printer's port 8080. The
+  streamer's port 8080 is forwarded for every printer: `status` net_more "8080" -
+  `http://127.0.0.1:PORT/?action=stream`. The printer's own URLs for it (OpenCreator writes
+  `http://<printer IP>:8080/...` into Fluidd's default camera) point at its address on the
+  emulator's network, which this computer cannot reach: in Fluidd add a camera with the
+  forwarded port.
 - The window: USB page, "Adapters and units", **Add a camera…** / **Change the camera…**.
 
 ## Tweaks and presets

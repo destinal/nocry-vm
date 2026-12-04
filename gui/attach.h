@@ -317,7 +317,8 @@ private:
         auto *identity = new QComboBox;
         identity->addItem(tr("a plain UVC camera"), "generic");
         identity->addItem(tr("Creality's camera (the K1 family's stock camera service takes it)"), "creality");
-        identity->setCurrentIndex(cur["identity"].toString() == "creality" ? 1 : 0);
+        identity->addItem(tr("FlashForge's camera (\"Integrated Camera\", as on the Creator 5)"), "flashforge");
+        identity->setCurrentIndex(qMax(0, identity->findData(cur["identity"].toString())));
         identity->setToolTip(kind["identities"].toObject()["creality"].toString());
         f->addRow(tr("Name"), name);
         f->addRow(tr("Where it is"), pos.first);

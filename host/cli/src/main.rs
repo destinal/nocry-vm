@@ -282,7 +282,7 @@ const USAGE: &str = "usage: scribbler <command>
                                      start; `attach ID` shows the printer.cfg lines. Not built yet (said when asked):
                                      btt-eddy-duo, btt-eddy, cartographer
   attach ID webcam [name=NAME] [pos=X,Y,Z] [look=X,Y,Z] [fov=DEG] [res=WxH] [fps=N] [transfer=bulk|iso]
-            [on=frame|head|bed] [render=auto|software] [identity=generic|creality] [force]
+            [on=frame|head|bed] [render=auto|software] [identity=generic|creality|flashforge] [force]
                                      a USB webcam (UVC; MJPEG and YUYV, 640x480 to 1920x1080, fps= and the usual lower
                                      rates; default 1280x720 at 15) that shows scribbler's picture of the printer from
                                      where it is placed: pos and look in mm (X, Y from the bed's front left corner, Z up
@@ -290,8 +290,9 @@ const USAGE: &str = "usage: scribbler <command>
                                      to bottom; defaults where the model's own camera is. Pictures are drawn only while
                                      the printer reads the stream (on the GPU where there is one, else in software),
                                      nothing for a camera nobody reads. identity=creality: the K1 family's stock camera
-                                     service takes it as Creality's camera. name= of an attached camera changes it (moved
-                                     at once); plugged in at once on a running printer
+                                     service takes it as Creality's camera; flashforge: named as the Creator 5's camera
+                                     (the default there). name= of an attached camera changes it (moved at once); plugged
+                                     in at once on a running printer. A Creator 5 (Pro) is made with its own camera, \"cam\"
   can ID BUS send ID#DATA            the test peer sends a frame (cansend's words: 123#DEADBEEF, 12345678#00, 123#R)
   can ID BUS dump [--all] [--seconds N]
                                      the bus's frames as candump prints them, as they come (--all: from the start);

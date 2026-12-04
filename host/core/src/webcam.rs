@@ -19,10 +19,13 @@
 //!   homed to Z 0; a K1's bed goes down from there, the camera does not); on=head - from the
 //!   nozzle's tip (a nozzle cam); on=bed - from the bed's front left corner at its surface (a bed
 //!   cam). The scene converts (scene3d.h setMount).
-//! - `identity`: generic (a plain UVC camera, 1d6b:0102) or creality - the same camera that also
+//! - `identity`: generic (a plain UVC camera, 1d6b:0102), creality - the same camera that also
 //!   answers what the K1 family's stock camera service asks of Creality's camera module (an
 //!   extension unit with its firmware string: scribbler_uvc.c says what and why), so cam_app
-//!   streams it as its own camera.
+//!   streams it as its own camera - or flashforge: named as the Creator 5's camera ("Integrated
+//!   Camera"), which is all FlashForge's software looks for. A model's own camera says its identity.
+//! - A model whose printers have a camera of their own (attachments.json "places": "builtin")
+//!   gets it at `create` (`builtin`): the Creator 5 and Creator 5 Pro.
 //!
 //! The renderer's protocol, the same as the camera's on the socket (one request at a time):
 //! "want SEQ mjpeg|yuyv W H" -> "frame LEN" + LEN bytes | "same" | "none TEXT"; the renderer may
@@ -129,7 +132,7 @@ pub fn settings(m: &Machine, cam: &Value) -> Value {
     for key in ["res", "fps", "fov", "transfer"] {
         s[key] = cat[KIND][key].clone();
     }
-    for key in ["pos", "look", "fov", "res", "fps", "on"] {
+    for key in ["pos", "look", "fov", "res", "fps", "on", "identity"] {
         if !p[key].is_null() {
             s[key] = p[key].clone();
         }
@@ -167,7 +170,7 @@ fn options(words: &[&str]) -> Result<serde_json::Map<String, Value>> {
             continue;
         }
         let Some((k, v)) = w.split_once('=') else {
-            bail!("\"{w}\"? webcam takes name= pos=x,y,z look=x,y,z fov= res=WxH fps= transfer=bulk|iso on=frame|head|bed render=auto|software identity=generic|creality");
+            bail!("\"{w}\"? webcam takes name= pos=x,y,z look=x,y,z fov= res=WxH fps= transfer=bulk|iso on=frame|head|bed render=auto|software identity=generic|creality|flashforge");
         };
         let value = match k {
             "name" => json!(v),
@@ -181,8 +184,9 @@ fn options(words: &[&str]) -> Result<serde_json::Map<String, Value>> {
             "on" => bail!("on: frame (stands still), head (moves with the tool head) or bed (moves with the bed)"),
             "render" if ["auto", "software", "gpu"].contains(&v) => json!(v),
             "render" => bail!("render: auto (the GPU where there is one), software or gpu"),
-            "identity" if v == "generic" || v == "creality" => json!(v),
-            "identity" => bail!("identity: generic (a plain UVC camera) or creality (answers the K1 family's stock camera service as Creality's camera module does)"),
+            "identity" if ["generic", "creality", "flashforge"].contains(&v) => json!(v),
+            "identity" => bail!("identity: generic (a plain UVC camera), creality (answers the K1 family's stock camera service as Creality's camera module does) \
+                                 or flashforge (named as the Creator 5's camera, as FlashForge's software looks for it)"),
             _ => bail!("\"{w}\"? webcam takes name= pos= look= fov= res= fps= transfer= on= render= identity="),
         };
         o.insert(k.to_string(), value);
@@ -205,8 +209,8 @@ fn device(m: &Machine, cam: &Value, index: usize) -> Result<Value> {
                        "res": s["res"].as_str().unwrap_or("1280x720"), "fps": s["fps"].as_u64().unwrap_or(15),
                        "transfer": s["transfer"].as_str().unwrap_or("bulk"), "serial": format!("SCRIBBLERCAM{}", index + 1)});
     // (said only when not the default: an emulator from before the option takes the rest)
-    if s["identity"] == "creality" {
-        d["identity"] = json!("creality");
+    if s["identity"] == "creality" || s["identity"] == "flashforge" {
+        d["identity"] = s["identity"].clone();
     }
     Ok(d)
 }
@@ -256,7 +260,7 @@ fn plug_now(m: &Machine, cam: &Value, index: usize) -> Result<()> {
         if t.contains("scribbler-uvc") && (t.contains("not a valid device") || t.contains("not found")) {
             anyhow!("this printer's emulator has no camera (it was built before cameras): update the emulators")
         } else if t.contains("identity") {
-            anyhow!("this printer's emulator is older than the camera's identity option: update the emulators, or leave identity generic")
+            anyhow!("this printer's emulator is older than the camera's identity option (or this identity): update the emulators, or attach it with identity=generic")
         } else if t.contains("usb-bus") || t.contains("Bus") {
             anyhow!("this printer was started without its USB socket: stop and start it, the camera is then plugged in")
         } else {
@@ -353,9 +357,25 @@ pub fn attach(m: &mut Machine, words: &[&str], say: &dyn Fn(&str)) -> Result<Val
     store(m, cams)?;
     let s = settings(m, &cam);
     say(&format!("{name}: a USB webcam ({} at {} frames a second, {}{}), {}; {}", text(&s, "res"), s["fps"], text(&s, "transfer"),
-                 if text(&s, "identity") == "creality" { ", as Creality's camera" } else { "" },
+                 identity_words(&s),
                  describe_place(&s), if m.running() { "plugged in; the printer sees it now" } else { "in the USB socket when the printer is started" }));
     Ok(s)
+}
+
+/// ", as Creality's camera" and the like: what a camera answers as, when not a plain one.
+fn identity_words(s: &Value) -> &'static str {
+    match text(s, "identity") {
+        "creality" => ", as Creality's camera",
+        "flashforge" => ", as FlashForge's camera (\"Integrated Camera\")",
+        _ => "",
+    }
+}
+
+/// The camera a new printer of this model has of its own (its place in attachments.json says
+/// "builtin"), as machine.json keeps it: everything else from the place when it is started.
+pub fn builtin(model_id: &str) -> Option<Value> {
+    let p = catalogue()["places"][model_id].clone();
+    (p["builtin"] == true).then(|| json!({"name": "cam", "type": KIND}))
 }
 
 fn describe_place(s: &Value) -> String {
@@ -409,7 +429,7 @@ pub fn tree_lines(t: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for c in t["attached"].as_array().into_iter().flatten() {
         out.push(format!("  {}: USB webcam {} at {} fps, {}{}, {}", text(c, "name"), text(c, "res"), c["fps"], text(c, "transfer"),
-                         if text(c, "identity") == "creality" { ", identity creality" } else { "" }, describe_place(c)));
+                         identity_words(c), describe_place(c)));
         if let Some(l) = c["live"].as_object() {
             let streaming = l.get("streaming").and_then(Value::as_bool).unwrap_or(false);
             out.push(format!("      {} ({} {}x{} at {:.0} fps), {} frames asked for, {} new, {} unchanged{}",
@@ -666,6 +686,7 @@ mod tests {
         assert!(options(&["transfer=usb"]).is_err());
         assert!(options(&["colour=red"]).is_err());
         assert!(options(&["force"]).unwrap().is_empty());
+        assert_eq!(options(&["identity=flashforge"]).unwrap()["identity"], "flashforge");
     }
 
     #[test]
@@ -676,6 +697,13 @@ mod tests {
         for (_, p) in c["places"].as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_')) {
             assert_eq!(p["pos"].as_array().unwrap().len(), 3);
             assert_eq!(p["look"].as_array().unwrap().len(), 3);
+            assert!(p["identity"].is_null() || ["creality", "flashforge"].contains(&p["identity"].as_str().unwrap()));
         }
+        // the Creator 5s come with their camera, as FlashForge's software knows it; the K1C's is not plugged in by itself
+        for model in ["flashforge-creator5", "flashforge-creator5-pro"] {
+            assert_eq!(builtin(model), Some(json!({"name": "cam", "type": KIND})));
+            assert_eq!(c["places"][model]["identity"], "flashforge");
+        }
+        assert_eq!(builtin("k1c"), None);
     }
 }

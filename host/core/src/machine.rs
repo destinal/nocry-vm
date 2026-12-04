@@ -21,11 +21,16 @@ pub const GUEST_PORTS: [u16; 4] = [80, 9999, 4408, 7125];
 /// The printer's ports added since GUEST_PORTS, each at a port of this computer of its own
 /// (the machine's "net_more": {"4409": port}), so that the ports printers already had stay as
 /// they were: Mainsail beside Fluidd, as SimpleAF puts it; and the printer's SSH server, where
-/// its firmware runs one (`ssh -p PORT root@127.0.0.1`, the port in status's net_more under "22").
-pub const MORE_GUEST_PORTS: [u16; 2] = [4409, SSH_GUEST_PORT];
+/// its firmware runs one (`ssh -p PORT root@127.0.0.1`, the port in status's net_more under "22");
+/// and the camera's stream, where the firmware serves one on 8080 (mjpg_streamer or ustreamer: the
+/// K1 family's, OpenCreator's on the Creator 5 - http://127.0.0.1:PORT/?action=stream, net_more "8080").
+pub const MORE_GUEST_PORTS: [u16; 3] = [4409, SSH_GUEST_PORT, CAMERA_GUEST_PORT];
 
 /// The SSH server's port on a printer: forwarded, and no web page.
 pub const SSH_GUEST_PORT: u16 = 22;
+
+/// The camera streamer's port on a printer: forwarded, and no web page of its own (a stream).
+pub const CAMERA_GUEST_PORT: u16 = 8080;
 
 /// Where the ports of MORE_GUEST_PORTS are given from (below them: net_port's, from 8401 up)
 const MORE_PORTS_FROM: u64 = 8701;
@@ -1426,7 +1431,7 @@ impl Machine {
         let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
         let p = self.meta["net_port"].as_u64().filter(|_| network != "none")? as u16;
         let mut web = vec![(p, 80)];
-        web.extend(self.net_more().into_iter().filter(|(g, _)| *g != SSH_GUEST_PORT).map(|(g, h)| (h as u16, g)));
+        web.extend(self.net_more().into_iter().filter(|(g, _)| *g != SSH_GUEST_PORT && *g != CAMERA_GUEST_PORT).map(|(g, h)| (h as u16, g)));
         web.push((p + 2, 4408));
         Some(crate::services::Ports { web, moonraker: p + 3, creality: p + 1 })
     }
@@ -1874,6 +1879,11 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                                   "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
             if dev.adb.is_some() {
                 meta["settings"]["adb"] = json!(true);
+            }
+            // its built-in camera, plugged in as the printer has it (`webcam::builtin`; `detach ID cam` takes it out)
+            if let Some(cam) = crate::webcam::builtin(model_id) {
+                meta["attachments"] = json!({"cameras": [cam]});
+                say("a camera: the printer's own, plugged in at each start (`detach ID cam` takes it out)");
             }
             let mach = Machine { id: id.clone(), dir: dir.clone(), meta };
             mach.save()?;
