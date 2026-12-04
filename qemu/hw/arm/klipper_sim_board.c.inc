@@ -22,8 +22,11 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "klipper_sim.c.inc"
+#include "klipper_sim_usb.c.inc"
+#include "klipper_sim_can.c.inc"
 
 #define SIM_WAKE_APART_NS   (50 * SCALE_US)     /* the model is woken no more often: steps in between are made together, each at its own clock */
+#define SIM_USB_START_NS    (20 * SCALE_MS)     /* a chip on USB, reset: its port is back this long after (the firmware's start) */
 
 typedef struct SimChip {
     BoardState *board;
@@ -39,6 +42,12 @@ typedef struct SimChip {
     char version[96], mcu_name[32];
     uint64_t driven[4];                 /* pins the model drives or has made inputs */
     uint64_t runs;
+    /* a chip whose line is its USB port (the SV08's, the U1's heads): its device on the cable (klipper_sim_usb.c.inc) */
+    KsUsb *usb;
+    CharFrontend usb_chr;
+    QEMUTimer *usb_timer;
+    /* a chip whose line is a CAN bus (an attached toolhead board, can=): Klipper's framing (klipper_sim_can.c.inc) */
+    KsCan *can;
 } SimChip;
 
 static uint64_t sim_clock(SimChip *c, int64_t ns)
@@ -55,7 +64,98 @@ static void sim_send(void *opaque, const uint8_t *buf, int len)
 {
     SimChip *c = opaque;
 
+    if (c->usb) {
+        if (c->mcu->line_bytes) {
+            c->mcu->line_bytes(c->mcu->board, false, buf, len);
+        }
+        ksusb_send(c->usb, buf, len);
+        return;
+    }
+    if (c->can) {
+        if (c->mcu->line_bytes) {
+            c->mcu->line_bytes(c->mcu->board, false, buf, len);
+        }
+        kscan_send(c->can, buf, len);
+        return;
+    }
     gd32_sim_send(c->mcu, buf, len);
+}
+
+/* ---- a chip on a CAN bus ---- */
+
+static void sim_can_send(void *opaque, uint32_t id, const uint8_t *data, int len)
+{
+    SimChip *c = opaque;
+    BxCanFrame f = { .id = id, .len = len };
+
+    memcpy(f.data, data, len);
+    if (c->mcu->can_sent) {
+        c->mcu->can_sent(c->mcu->board, &f);    /* (printer_boards.c boards_can_join(): the bus's socket) */
+    }
+}
+
+static void sim_can_rx(void *opaque, const uint8_t *buf, int len)
+{
+    SimChip *c = opaque;
+
+    if (c->mcu->line_bytes) {
+        c->mcu->line_bytes(c->mcu->board, true, buf, len);
+    }
+    ksim_rx(c->k, buf, len, sim_clock(c, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)));
+}
+
+/* a frame from the bus, for a simulated chip on one (printer_boards.c boards_can_receive()) */
+static void sim_can_receive(SimChip *c, const BxCanFrame *f)
+{
+    kscan_frame(c->can, f->id, f->ext, f->rtr, f->data, MIN(f->len, 8));
+}
+
+/* ---- the USB port of a chip on USB: the cable's socket ---- */
+
+static void sim_usb_cable(void *opaque, const uint8_t *msg, int len)
+{
+    SimChip *c = opaque;
+
+    qemu_chr_fe_write_all(&c->usb_chr, msg, len);
+}
+
+static void sim_usb_rx(void *opaque, const uint8_t *buf, int len)
+{
+    SimChip *c = opaque;
+
+    if (c->mcu->line_bytes) {
+        c->mcu->line_bytes(c->mcu->board, true, buf, len);
+    }
+    ksim_rx(c->k, buf, len, sim_clock(c, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)));
+}
+
+static int sim_usb_can_receive(void *opaque)
+{
+    return 4096;
+}
+
+static void sim_usb_receive(void *opaque, const uint8_t *buf, int size)
+{
+    SimChip *c = opaque;
+
+    ksusb_cable_in(c->usb, buf, size);
+}
+
+static void sim_usb_event(void *opaque, QEMUChrEvent event)
+{
+    SimChip *c = opaque;
+
+    if (event == CHR_EVENT_OPENED) {
+        ksusb_opened(c->usb);
+    }
+}
+
+/* the firmware has started its USB again after a reset: the device is plugged in */
+static void sim_usb_up(void *opaque)
+{
+    SimChip *c = opaque;
+
+    ksusb_plug(c->usb, true);
 }
 
 static void sim_wake_at(void *opaque, uint64_t clock)
@@ -169,6 +269,16 @@ static bool sim_spi(void *opaque, int cs_pin, const uint8_t *out, uint8_t *in, i
     BoardState *s = c->board;
     int i, n;
 
+    if (s->d->lcd.clk != NOPIN && cs_pin >= 0 && s->d->lcd.cs == (s->chip << 8 | cs_pin)) {
+        /* the screen the chip draws (the SV08's UC1701): its bytes, a command or picture by the A0 line Klipper has set */
+        bool picture = s->d->lcd.a0 != NOPIN && pin_get(s, s->d->lcd.a0);
+
+        for (n = 0; n < len; n++) {
+            lcd_byte(s, out[n], picture);
+        }
+        memset(in, 0xff, len);
+        return true;
+    }
     for (i = 0; i < NACCEL; i++) {
         Accel *a = &s->accel[i];
 
@@ -251,6 +361,14 @@ static void sim_restart_now(void *opaque)
     c->t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     c->last_run = c->t0;
     ksim_restart(c->k, 0);
+    if (c->usb) {
+        /* a chip on USB leaves the bus when it is reset, and comes back once its firmware has started */
+        ksusb_plug(c->usb, false);
+        timer_mod(c->usb_timer, c->t0 + SIM_USB_START_NS);
+    }
+    if (c->can) {
+        kscan_reset(c->can);                    /* a chip on CAN forgets its node id */
+    }
 }
 
 static void sim_restart(void *opaque)
@@ -328,15 +446,25 @@ static void sim_dict_value(const char *json, const char *key, char *out, size_t 
  * as their emulated chips say them, and of Kalico's builds for them (SimpleAF's: "v2026..."
  * versions; as a real K1's klippy.log says them); else Klipper's usual order of size for the chip.
  */
-static int sim_move_count(const char *mcu, const char *version)
+static int sim_move_count(const char *mcu, const char *version, const char *chip)
 {
     static const struct { const char *mcu; bool kalico; int moves; } known[] = {
         { "gd32f303xe", false, 3794 }, { "gd32f303xb", false, 1790 }, { "gd32e230x8", false, 1193 },
         { "gd32f303xe", true, 3949 }, { "gd32f303xb", true, 1914 }, { "gd32e230x8", true, 1650 },
     };
+    /* one firmware for two chips that are configured differently (the SV08's: Sovol's 7.22, as its klippy.log says) */
+    static const struct { const char *version, *chip; int moves; } per_chip[] = {
+        { "v0.12.0-4-g3bfe0b7-dirty-20250722_062209-SPI-XI", "mcu", 948 },
+        { "v0.12.0-4-g3bfe0b7-dirty-20250722_062209-SPI-XI", "extra_mcu", 1032 },
+    };
     bool kalico = version[0] == 'v' && version[1] >= '0' && version[1] <= '9';
     unsigned i;
 
+    for (i = 0; i < ARRAY_SIZE(per_chip); i++) {
+        if (!strcmp(version, per_chip[i].version) && !strcmp(chip, per_chip[i].chip)) {
+            return per_chip[i].moves;
+        }
+    }
     for (i = 0; i < ARRAY_SIZE(known); i++) {
         if (!strcmp(mcu, known[i].mcu) && known[i].kalico == kalico) {
             return known[i].moves;
@@ -366,8 +494,12 @@ static void sim_chip_init(BoardState *s)
     KsHw mine = hw;
     GError *err = NULL;
 
-    if (s->d->stm32[s->chip] || s->d->at32[s->chip] || s->d->family[s->chip] == GD32_H737) {
-        error_report("sim: chip \"%s\" is of a kind that has no simulated model yet (the K1 family's chips have)", name);
+    /* a chip whose only line is its USB port (an STM32F103: the SV08's; an AT32F415: a U1 head) is simulated on that port */
+    bool on_can = s->can_id && *s->can_id;
+    bool on_usb = (s->d->stm32[s->chip] || s->d->at32[s->chip] == AT32_F415) && !on_can;
+
+    if ((s->d->at32[s->chip] && !on_usb) || s->d->family[s->chip] == GD32_H737) {
+        error_report("sim: chip \"%s\" is of a kind that has no simulated model yet (the K1 family's chips have, and those on USB)", name);
         exit(1);
     }
     if (!g_file_get_contents(s->sim_fw, &fw, &fw_len, &err)) {
@@ -402,7 +534,7 @@ static void sim_chip_init(BoardState *s)
         c->as_firmware = true;
     }
     mine.opaque = c;
-    c->k = ksim_new(&mine, name, more ?: json, strlen(more ?: json), c->blob, c->blob_len, sim_move_count(c->mcu_name, c->version));
+    c->k = ksim_new(&mine, name, more ?: json, strlen(more ?: json), c->blob, c->blob_len, sim_move_count(c->mcu_name, c->version, name));
     g_free(json);
     if (!c->k) {
         error_report("sim: the dictionary in %s is not one a simulated chip can speak by (no CLOCK_FREQ, or no identify)", s->sim_fw);
@@ -413,8 +545,33 @@ static void sim_chip_init(BoardState *s)
     s->sim = c;
     /* the processor never starts */
     CPU(c->mcu->armv7m.cpu)->start_powered_off = true;
-    gd32_sim(c->mcu, sim_rx);
-    gd32_sim_baud(c->mcu, baud);
+    if (on_usb) {
+        /* the cable to the board is ours (printer_boards.c gave the chip's USB controller none); the device is the firmware's own */
+        static const KsUsbHw usb_hw = { .cable = sim_usb_cable, .rx = sim_usb_rx };
+        KsUsbHw hw_usb = usb_hw;
+        char why[200];
+
+        hw_usb.opaque = c;
+        c->usb = g_new0(KsUsb, 1);
+        if (!ksusb_init(c->usb, &hw_usb, (const uint8_t *)fw, fw_len, c->mcu->uid, why, sizeof(why))) {
+            error_report("sim: chip \"%s\" (%s): %s - emulate it", name, s->sim_fw, why);
+            exit(1);
+        }
+        c->usb_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sim_usb_up, c);
+        qemu_chr_fe_init(&c->usb_chr, serial_hd(0), &error_fatal);
+        qemu_chr_fe_set_handlers(&c->usb_chr, sim_usb_can_receive, sim_usb_receive, sim_usb_event, NULL, c, NULL, true);
+    } else if (on_can) {
+        /* Klipper on CAN (an attached toolhead board): its frames to and from the bus that boards_can_join() joins */
+        static const KsCanHw can_hw = { .send = sim_can_send, .rx = sim_can_rx };
+        KsCanHw hw_can = can_hw;
+
+        hw_can.opaque = c;
+        c->can = g_new0(KsCan, 1);
+        kscan_init(c->can, &hw_can, c->mcu->uid);
+    } else {
+        gd32_sim(c->mcu, sim_rx);
+        gd32_sim_baud(c->mcu, baud);
+    }
     qemu_register_reset(sim_chip_reset, c);
     info_report("simulated chip \"%s\": Klipper %s for %s at %.0f Hz, from %s%s", name, c->version, c->mcu_name, c->k->freq, s->sim_fw,
                 c->added ? "; commands without a model are named in the dictionary's static strings" : "; the dictionary as the firmware has it");
@@ -434,11 +591,12 @@ static char *boards_get_sim_state(Object *obj, Error **errp)
         objects += c->k->oid[i] != NULL;
     }
     return g_strdup_printf("simulated state=%s%s%s%s version=%s mcu=%s freq=%.0f objects=%d commands=%" PRIu64 " steps=%" PRIu64
-                           " late=%" PRIu64 " moves=%d/%d wakes=%" PRIu64 " unmodelled=%d",
+                           " late=%" PRIu64 " moves=%d/%d wakes=%" PRIu64 " unmodelled=%d%s",
                            c->k->shutdown ? "shutdown" : c->k->configured ? "configured" : "waiting",
                            c->k->shutdown ? " error=\"" : "", c->k->shutdown ? c->k->error : "", c->k->shutdown ? "\"" : "",
                            c->version, c->mcu_name, c->k->freq, objects, c->k->commands, c->k->steps, c->k->too_close,
-                           c->k->moves, c->k->move_count, c->runs, c->added);
+                           c->k->moves, c->k->move_count, c->runs, c->added,
+                           !c->usb ? "" : !c->usb->alive ? " usb=off" : c->usb->config ? " usb=configured" : " usb=plugged");
 }
 
 static char *boards_get_sim(Object *obj, Error **errp)

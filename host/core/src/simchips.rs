@@ -60,10 +60,18 @@ pub fn chip_named(desc: &Value, name: &str) -> Option<String> {
 pub fn can_simulate(chip: &Value) -> Result<(), String> {
     let name = chip["name"].as_str().unwrap_or("?");
     let family = chip["family"].as_str().unwrap_or("");
-    if !matches!(family, "gd32f303" | "gd32e230") {
-        return Err(format!("chip \"{name}\" ({family}) has no simulated model yet: the GD32F303 and GD32E230 chips of Creality's Klipper printers have"));
-    }
-    if !chip["serial"].as_str().unwrap_or("").starts_with("/dev/ttyS") {
+    let serial = chip["serial"].as_str().unwrap_or("");
+    // chips on USB alone (klipper_sim_usb.c.inc): the SV08's STM32F103s, the U1's AT32F415 heads
+    // (as runner.rs tells a chip on USB: ttyACM<n>, udev's by-id name, or by the port it is in)
+    let on_usb = serial.strip_prefix("/dev/ttyACM").is_some_and(|n| n.parse::<u32>().is_ok()) || serial.starts_with("/dev/serial/by-id/usb-")
+        || (serial.starts_with("/dev/serial/by-path/") && serial.contains("-usb-"));
+    if matches!(family, "stm32f103" | "at32f415") {
+        if !on_usb {
+            return Err(format!("chip \"{name}\" ({family}) is not on USB: only on its USB port can it be simulated yet"));
+        }
+    } else if !matches!(family, "gd32f303" | "gd32e230") {
+        return Err(format!("chip \"{name}\" ({family}) has no simulated model yet: the GD32F303 and GD32E230 chips of Creality's Klipper printers have, and the STM32F103 and AT32F415 on USB"));
+    } else if !serial.starts_with("/dev/ttyS") {
         return Err(format!("chip \"{name}\" is not on one of the board's serial ports: only those can be simulated yet"));
     }
     if chip["firmware"].as_str().unwrap_or("").is_empty() {
@@ -312,10 +320,15 @@ mod tests {
         assert!(check_setting(&d, &json!({}), "chip.extruder", &json!("simulated")).unwrap_err().contains("mcu, nozzle, bed"));
         assert!(check_setting(&d, &json!({}), "chips", &json!("fast")).is_err());
         assert!(check_setting(&json!({"mcus": []}), &json!({}), "chips", &json!("simulated")).is_err());
-        // a chip on USB, or of a kind without a model, stays emulated: said when asked, and any chip can be set back
+        // a chip of a kind without a model, or on a line it cannot be simulated on, stays emulated: said when asked, and any chip can be set back
         let sv08 = json!({"mcus": [{"name": "mcu", "family": "stm32f103", "serial": "/dev/ttyACM0", "firmware": "a.bin"}]});
-        assert!(check_setting(&sv08, &json!({}), "chips", &json!("simulated")).unwrap_err().contains("no simulated model"));
+        assert!(check_setting(&sv08, &json!({}), "chips", &json!("simulated")).is_ok());
         assert!(check_setting(&sv08, &json!({}), "chip.mcu", &json!("emulated")).is_ok());
+        let u1 = json!({"mcus": [{"name": "mcu", "family": "at32f403a", "serial": "/dev/ttyS6", "firmware": "a.bin"},
+                                 {"name": "e0", "family": "at32f415", "serial": "/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.1:1.0", "firmware": "b.bin"}]});
+        assert!(check_setting(&u1, &json!({}), "chips", &json!("simulated")).unwrap_err().contains("no simulated model"));
+        assert!(check_setting(&u1, &json!({}), "chip.e0", &json!("simulated")).is_ok());
+        assert!(can_simulate(&json!({"name": "x", "family": "stm32f103", "serial": "/dev/ttyS3", "firmware": "a.bin"})).unwrap_err().contains("not on USB"));
         let usb = json!({"mcus": [{"name": "mcu", "family": "gd32f303", "serial": "/dev/ttyACM0", "firmware": "a.bin"}]});
         assert!(can_simulate(&usb["mcus"][0]).unwrap_err().contains("serial ports"));
         assert!(is_setting("chips") && is_setting("chip.mcu") && !is_setting("chip") && !is_setting("cfs"));

@@ -9044,7 +9044,11 @@ static void boards_can_receive(void *opaque, const uint8_t *buf, int size)
 
             bxcan_unpack(s->can_rec, &f);
             s->can_have = 0;
-            gd32_can_receive(&s->mcu[s->chip], &f);     /* (one its filters do not take: as on a bus, nobody minds) */
+            if (s->sim && s->sim->can) {
+                sim_can_receive(s->sim, &f);            /* a simulated chip: Klipper's framing (klipper_sim_can.c.inc) */
+            } else {
+                gd32_can_receive(&s->mcu[s->chip], &f); /* (one its filters do not take: as on a bus, nobody minds) */
+            }
         }
     }
 }
@@ -9137,12 +9141,12 @@ static void boards_init(MachineState *machine)
     }
     if (d->stm32[s->chip]) {
         /* its line to the printer is its USB port: the first "serial" is that cable (usb_chip_link.h), no UART */
-        stm32f103(mcu, s->chip, serial_hd(0));
+        stm32f103(mcu, s->chip, s->sim_fw ? NULL : serial_hd(0));     /* (a simulated chip's device has the cable: sim_chip_init()) */
     } else if (d->at32[s->chip] == AT32_F403A) {
         /* Klipper's line is its UART, the first "serial"; its USB port's cable (a CAN bridge that names the firmware) the third, if any */
         at32f403a(mcu, s->chip, serial_hd(2));
     } else if (d->at32[s->chip] == AT32_F415) {
-        at32f415(mcu, s->chip, serial_hd(0));   /* on USB alone, as an STM32F103 */
+        at32f415(mcu, s->chip, s->sim_fw ? NULL : serial_hd(0));     /* on USB alone, as an STM32F103 */
     }
     if (s->uid_tag) {
         mcu->uid[10] = s->uid_tag;              /* (before gd32_init(), which puts the number where the program reads it) */

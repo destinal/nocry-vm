@@ -452,7 +452,7 @@ fn toolhead_missing(bitrate: u64) -> String {
              (it fetches Klipper at a fixed commit and builds it with an arm-none-eabi-gcc)", toolhead_program(bitrate).display())
 }
 
-fn attach_toolhead(m: &mut Machine, adapters: Vec<Value>, mut units: Vec<Value>, bus: &Value, name: Option<&str>, say: &dyn Fn(&str)) -> Result<Value> {
+fn attach_toolhead(m: &mut Machine, adapters: Vec<Value>, mut units: Vec<Value>, bus: &Value, name: Option<&str>, kind: &str, say: &dyn Fn(&str)) -> Result<Value> {
     let taken = |n: &str| adapters.iter().chain(units.iter()).any(|x| text(x, "name") == n);
     let heads = units.iter().filter(|u| text(u, "type") == TOOLHEAD).count();
     if heads >= MAX_TOOLHEADS {
@@ -466,7 +466,7 @@ fn attach_toolhead(m: &mut Machine, adapters: Vec<Value>, mut units: Vec<Value>,
     };
     let uid = (1..=255u8).find(|i| !units.iter().any(|u| u["uid"].as_u64() == Some(*i as u64))).unwrap();
     let rate = bitrate_of(bus);
-    let u = json!({"name": name, "type": TOOLHEAD, "to": text(bus, "name"), "kind": "firmware", "uid": uid});
+    let u = json!({"name": name, "type": TOOLHEAD, "to": text(bus, "name"), "kind": kind, "uid": uid});
     units.push(u.clone());
     store(m, adapters, units)?;
     let pins = &catalogue()["units"][TOOLHEAD]["pins"];
@@ -514,9 +514,14 @@ pub fn start_chips(m: &Machine, run: &Path, ends: &mut Endpoints) -> Result<Vec<
         std::fs::write(run.join(format!("{name}.json")), serde_json::to_vec_pretty(&desc)?)?;
         let _ = std::fs::remove_file(run.join(format!("{name}-world")));
         let mut a: Vec<OsString> = ["-display", "none", "-icount", "shift=3,sleep=on,align=on", "-M"].iter().map(|s| s.into()).collect();
-        a.push(format!("printer-boards,desc={name}.json,chip=0,world={name}-world,can=bus,uid={}", t["uid"].as_u64().unwrap_or(1)).into());
-        a.push("-kernel".into());
-        a.push(program.into());
+        // a simulated one (kind=simulated): the program is read for its dictionary and not run (simchips.rs)
+        let sim = text(&t, "kind") == crate::simchips::SIMULATED;
+        let sim_arg = if sim { format!(",sim={}", program.display().to_string().replace(',', ",,")) } else { String::new() };
+        a.push(format!("printer-boards,desc={name}.json,chip=0,world={name}-world,can=bus,uid={}{sim_arg}", t["uid"].as_u64().unwrap_or(1)).into());
+        if !sim {
+            a.push("-kernel".into());
+            a.push(program.into());
+        }
         a.push("-chardev".into());
         a.push(ends.get(&format!("{name}-can")).qemu_chardev_server("bus").into());
         for s in ["-serial", "null", "-monitor", "none", "-qmp"] {
@@ -730,10 +735,16 @@ pub fn attach(m: &mut Machine, what: &str, words: &[&str], say: &dyn Fn(&str)) -
         bail!("a {what} speaks {}; {to} is a {} bus", text(&unit, "bus"), bus_of(&cat, &adapter));
     }
     if what == TOOLHEAD {
-        if !matches!(option("kind"), None | Some("firmware" | "emulated")) || option("slots").is_some_and(|s| !s.is_empty()) {
-            bail!("a {what} runs its own program (kind=firmware) and has no slots");
+        // kind=simulated: our model of its Klipper (klipper_sim_can.c.inc) in place of the program in an emulated chip
+        let kind = match option("kind") {
+            None | Some("firmware" | "emulated") => "firmware",
+            Some("simulated" | "sim") => crate::simchips::SIMULATED,
+            Some(_) => bail!("a {what} runs its own program (kind=firmware) or our model of it (kind=simulated), and has no slots"),
+        };
+        if option("slots").is_some_and(|s| !s.is_empty()) {
+            bail!("a {what} runs its own program (kind=firmware) or our model of it (kind=simulated), and has no slots");
         }
-        return attach_toolhead(m, adapters, units, &adapter, option("name"), say);
+        return attach_toolhead(m, adapters, units, &adapter, option("name"), kind, say);
     }
     let on_bus = units.iter().filter(|u| text(u, "to") == to).count();
     if on_bus as u64 >= unit["max_on_bus"].as_u64().unwrap_or(1) {

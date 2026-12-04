@@ -40,7 +40,7 @@
   },
   "klipper-toolhead": {
    "name": "Klipper toolhead board (an STM32F103 on CAN)",
-   "bus": "can", "max_on_bus": 4, "kinds": ["firmware"],
+   "bus": "can", "max_on_bus": 4, "kinds": ["firmware", "simulated"],
    "firmware": {"chip": "stm32f103", "file": "klipper-can-f103-{bitrate}.bin", "dir": "klipper-can",
                 "build": "tools/build-klipper-can.sh {bitrate}", "klipper": "upstream Klipper (the commit in tools/build-klipper-can.sh), STM32F103, 8 MHz crystal, no boot loader, CAN on PB8/PB9"},
    "pins": {"heater": "PA1", "thermistor": "PA0", "sensor_type": "EPCOS 100K B57560G104F", "fan": "PA8"},

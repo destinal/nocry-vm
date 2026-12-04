@@ -99,6 +99,7 @@ enum {
     KR_DEBUG_PRTOUCH, KR_WRITE_SWAP, KR_READ_SWAP, KR_DEAL_AVGS, KR_READ_PRES, KR_RUN_PRES, KR_RUN_STEP,
     KR_MANUAL_PRES, KR_MANUAL_STEPS,
     KR_BULK_DATA, KR_BULK_STATUS, KR_LCP_STATE,     /* the newer form of a sensor's stream; Kalico's load cell probe */
+    KR_CANBUS_STATUS,                               /* a chip on CAN (klipper_sim_can.c.inc) */
     KR_N
 };
 static const struct { const char *name, *args; } ks_rsps[KR_N] = {
@@ -135,6 +136,7 @@ static const struct { const char *name, *args; } ks_rsps[KR_N] = {
     [KR_BULK_DATA] = { "sensor_bulk_data", "oid sequence data*" },
     [KR_BULK_STATUS] = { "sensor_bulk_status", "oid clock query_ticks next_sequence buffered possible_overflows" },
     [KR_LCP_STATE] = { "load_cell_probe_state", "oid is_homing_trigger trigger_ticks" },
+    [KR_CANBUS_STATUS] = { "canbus_status", "rx_error tx_error tx_retries canbus_bus_state" },
 };
 
 /* ---- what an oid can be ---- */
@@ -800,6 +802,12 @@ static void ks_get_uptime(KSim *k, const int64_t *a, const uint8_t *data, int dl
 static void ks_get_clock(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
 {
     KS_SEND(k, KR_CLOCK, (uint32_t)k->now);
+}
+
+/* a chip on CAN: its controller's error counts and state - none, "active" (0): the simulated bus loses nothing */
+static void ks_get_canbus_status(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
+{
+    KS_SEND(k, KR_CANBUS_STATUS, 0, 0, 0, 0);
 }
 
 static void ks_get_config(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
@@ -2022,6 +2030,7 @@ static const struct KsCmd {
     { "get_uptime", "", ks_get_uptime, KS_IN_SHUTDOWN },
     { "get_clock", "", ks_get_clock, KS_IN_SHUTDOWN },
     { "get_config", "", ks_get_config, KS_IN_SHUTDOWN },
+    { "get_canbus_status", "", ks_get_canbus_status, KS_IN_SHUTDOWN },
     { "allocate_oids", "count", ks_allocate_oids },
     { "finalize_config", "crc", ks_finalize_config },
     { "clear_shutdown", "", ks_clear_shutdown, KS_IN_SHUTDOWN },
