@@ -311,10 +311,14 @@ static void x2600_init(MachineState *ms)
     x2000_init(ms);
     /*
      * The touch chip (FlashForge's gt9xx_touch.sh: I2C bus 0, interrupt PC07, reset PC08,
-     * 800 x 480).  Its driver is a module FlashForge's start-up loads; the device tree has no
-     * node for it.
+     * 800 x 480 in its module's options).  Its driver is a module FlashForge's start-up loads;
+     * the device tree has no node for it.  It reports in the panel's own 480 x 800 frame: the
+     * touch screens on it (GrumpyScreen, LVGL with display_rotate: 1) turn its points with
+     * the picture, so the window's point (X, Y) must come as (Y, 799 - X) - what a 480 x 800
+     * frame with the window's turn of 90 gives (x2000_touch.c).  Reported in the window's
+     * 800 x 480 frame, no tap landed.
      */
-    x2000_gt9xx_init(s, s->i2c[0], 2 * 32 + 7, 800, 480);
+    x2000_gt9xx_init(s, s->i2c[0], 2 * 32 + 7, 480, 800);
     /*
      * PC06 high.  FlashForge's kernel hands its messages to the consoles only while this pin
      * reads high: console_unlock() looks at it (jzgpio_sta_get(2, 6)) on its first five calls
