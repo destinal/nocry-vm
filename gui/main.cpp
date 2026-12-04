@@ -785,6 +785,8 @@ private:
             if (!r["ok"].toBool()) {
                 if (loud)
                     complain(this, r);
+                else if (jobService == "moonraker")     // (Moonraker answers; Klipper behind it is not ready: starting, or in error)
+                    jobLabel->setText(tr("Moonraker answers, Klipper not ready yet (%1)").arg(klippyState.isEmpty() ? tr("starting") : klippyState).toHtmlEscaped());
                 else
                     jobLabel->setText(waitingWords());
                 return;
@@ -1102,6 +1104,7 @@ private:
         // what really answers on its network while it runs (the core asks every so often: services)
         const QJsonObject svc = s["services"].toObject();
         jobService = running ? svc["job"].toString() : QString();
+        klippyState = running ? svc["klippy"].toString() : QString();
         const QJsonArray found = running ? svc["pages"].toArray() : QJsonArray();
         const int adb = s["settings"].toObject()["adb"].toBool() ? s["adb_port"].toInt() : 0;
         QString sig = net + QString::number(port) + (running ? "1" : "0") + QString::number(adb) + jobService + svc["web"].toString()
@@ -1122,6 +1125,15 @@ private:
                     connect(network->addAction(label), &QAction::triggered, this, [url] { QDesktopServices::openUrl(url); });
                 };
                 static const QHash<QString, QString> names = {{"mainsail", tr("Mainsail")}, {"fluidd", tr("Fluidd")}, {"creality", tr("Creality's web page")}};
+                // Mainsail and Fluidd are Moonraker's pages: offered once Moonraker answers (before, they
+                // only say "no Moonraker connection" - a slow start, the Creator 5's two minutes)
+                const bool moonUp = svc["moonraker_port"].toInt() != 0;
+                auto offer = [&](const QString &kind, const QString &label, int at) {
+                    if ((kind == "mainsail" || kind == "fluidd") && !moonUp)
+                        network->addAction(tr("%1: starting… (it opens once Moonraker answers)").arg(names.value(kind)))->setEnabled(false);
+                    else
+                        openAt(label, at);
+                };
                 // its web pages as found: the one it is used by first (Mainsail, else Fluidd, else Creality's;
                 // Fluidd before Mainsail by the launcher's Preferences)
                 const int first = svc["web_port"].toInt();
@@ -1130,9 +1142,9 @@ private:
                     if (pg["port"].toInt() != first)
                         continue;
                     const QString name = names.value(pg["kind"].toString());
-                    openAt(name.isEmpty() ? tr("Open the printer's web page")
-                           : pg["kind"] == "creality" ? tr("Open the printer's web page (Creality's)")
-                                                      : tr("Open %1, the printer's web page").arg(name), first);
+                    offer(pg["kind"].toString(), name.isEmpty() ? tr("Open the printer's web page")
+                          : pg["kind"] == "creality" ? tr("Open the printer's web page (Creality's)")
+                                                     : tr("Open %1, the printer's web page").arg(name), first);
                 }
                 QSet<QString> listed = {svc["web"].toString()};     // (Fluidd on both its 80 and 4408: once)
                 for (const auto &v : found) {
@@ -1141,7 +1153,7 @@ private:
                         continue;
                     listed.insert(pg["kind"].toString());
                     const QString name = names.value(pg["kind"].toString(), tr("another web page"));
-                    openAt(tr("Open %1 (also on it, its port %2)").arg(name).arg(pg["guest_port"].toInt()), pg["port"].toInt());
+                    offer(pg["kind"].toString(), tr("Open %1 (also on it, its port %2)").arg(name).arg(pg["guest_port"].toInt()), pg["port"].toInt());
                 }
                 if (svc["moonraker_port"].toInt())
                     openAt(tr("Open Moonraker, the API that jobs go through"), svc["moonraker_port"].toInt());
@@ -1173,15 +1185,13 @@ private:
         if (!running || !hasNetwork)
             jobLabel->clear();
         else if (jobService.isEmpty()) {
-            // nothing to ask jobs of yet: its web page where one was found (or is known by its model), else what it waits for
+            // nothing to ask jobs of yet: what it waits for; its web page where one was found (or is known by
+            // its model) - Mainsail's and Fluidd's need Moonraker, which does not answer yet: no link until it does
             const QString web = svc["web"].toString();
             const QString name = web == "mainsail" ? QStringLiteral("Mainsail") : web == "fluidd" ? QStringLiteral("Fluidd") : webUi;
-            const int at = svc["web_port"].toInt() ? svc["web_port"].toInt() : port;
             QString text = waitingWords().toHtmlEscaped();
-            if (!name.isEmpty()) {
-                const QString url = QStringLiteral("http://127.0.0.1:%1/").arg(at);
-                text += tr("&nbsp;&nbsp;-&nbsp;&nbsp;%1: <a href=\"%2\">%2</a>").arg(name.toHtmlEscaped(), url);
-            }
+            if (!name.isEmpty())
+                text += tr("&nbsp;&nbsp;-&nbsp;&nbsp;%1: starting…").arg(name.toHtmlEscaped());
             jobLabel->setText(text);
         }
         handsPanel->setEnabled(running && !p.isEmpty());
