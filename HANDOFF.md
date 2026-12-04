@@ -8738,3 +8738,99 @@ system_ss: the arm/aarch64 emulators build it too - not built by this job). Noth
 
 Commits: 2089ae9 (device + patch line), 8261d66 (host), a2d4711 (scene split, renderer, window),
 335a429 (identity, README), aef7052 (rates, coordinates, places), and this section.
+
+## Snapmaker U1 performance, part 2: idle chips sleep themselves; the trsync guard; the board's cost found (2026-12-03)
+
+Continued the stopped job's work (notes, runs, scripts: ~/scribbler-work/src/u1-perf-job/, its
+notes-job2.txt; private tree ~/scribbler-work/src/u1-perf-qemu, builds u1-perf-build (arm,
+aarch64) and u1-perf-build4 (mipsel, riscv64)). The prototype was never in the shared QEMU
+tree - it lived in the private tree only; the shared tree equalled the patch (checked file by
+file). Printers: "U1 perf" (from u1-stock), copies of k1c-stock, hi-cfs-stock, k1c-simpleaf -
+all deleted at the end. Everything pinned to host CPUs 8-19 (note: 10-17 are the HT siblings
+of 0-7, so another job's load still shows). Host load during the runs was 2-33 (other jobs):
+wall times are noisy; per-thread wake counts (/proc .../voluntary_ctxt_switches) are the
+robust measure (bin/meas.py now records them, bin/thr.py per thread).
+
+**Committed**
+- 2169436 (a) printer_boards.c: lag_tick/kw_tick/motion_report on one 1 ms grid of machine
+  time, fan_tick only while a fan with its tach on that chip turns (restarted by its drive),
+  mains half-periods rounded. A U1 head's emulator: 5185 -> 4950 wakes/s (-4.5 %; lag and kw
+  mostly coincided already).
+- 7db274f (b) QEMU (patch sections inserted for ten files, README "An idle controller chip"):
+  with -icount an idle processor's thread sleeps to its next timer itself
+  (icount_vcpu_idle_wait_ns(), tcg-accel-ops-rr.c) instead of the main-loop warp hand-over; and
+  every VIRTUAL-clock notice (icount_warp_rt() after each warp, icount_notify_aio_contexts() at
+  each timer run, icount_start_warp_timer()) goes to the main loop's list plus only lists with
+  a timer due (qemu_clock_notify_due(), icount_notify_clock()) - the notify-all woke the main
+  loop twice and the monitor's I/O thread at every timer, which was half the win. Linux only
+  (icount_vcpu_sleeps_itself() is false elsewhere: macOS/Windows code paths unchanged - the rr
+  hunk is under #ifndef _WIN32, the rest is behind that function; no Darwin/Windows hunk was
+  touched; not compiled there). SCRIBBLER_VCPU_SLEEP=0 restores both on Linux.
+
+**(b) numbers** (U1, % of one host core, base -> a+b, same tree): idle main chip 24.1 -> 8.3,
+heads 17.4-18.4 -> 3.5-3.6, board 102 -> 99 (untouched), total 200 -> 124; print (u1-square-2,
+fast_heat on) main chip 57 -> 18, heads 16-23 -> 4.3-5.9; tool change main chip 113 -> 38,
+factor max 3.35 -> 1.0. A head now: vCPU 3900 wakes/s (one per timer), main loop 45/s, monitor
+thread 6/s (were ~4500 and ~3800). The main chip keeps main 2000/s + monitor thread 1500/s of
+its own (its serial/USB traffic; not traced). K1C (k1c-stock copy): chip wakes 6800 -> 1600/s
+(mcu), 5850 -> 1250/s (nozzle) but their CPU did not drop (mcu ~28, nozzle 55-68, bed ~23 %
+idle): Creality's K1C firmwares hardly sleep - the cost there is guest code; not looked into.
+K3: not measured (still to do).
+- Regression for (b): all four emulators build (private dirs; a full `ninja` also links
+  tests/unit/test-timed-average, which fails on the existing stubs/cpu-get-clock.c hunk - not
+  this job's, build.sh builds only the four emulators); the whole patch applies to a pristine
+  11.1.3 tree; `scribbler timing --emulators` on Linux, (b) on vs SCRIBBLER_VCPU_SLEEP=0: chips
+  1.0000/1.0000 both, timers 0.9998 both, behind 0.01 vs 0.02 ms, factor 1.00 both, msgs/s
+  14893 vs 13119; chip-check basics PASS on the K1C's GD32F303 (0.9999 on, 1.0002 off); U1
+  ready, G28, T1/T0, 5x5 mesh, the print complete; K1C ready + print start (G28, 16-point
+  prtouch) + print complete; stand-alone printer_boards tests pass. cargo test and describe-all
+  not run (no host code changed).
+- The SimpleAF K1C hang the webcam job saw (twice, its own build, START_PRINT's load-cell
+  probing): NOT reproduced on HEAD - k1c-simpleaf copy, square10 by run-test, heat soak off,
+  fast_heat: complete with (b) on (901 s wall, 505.7 s printer) and SCRIBBLER_VCPU_SLEEP=0 (906 s,
+  505.4 s), errors [] both. (b) acts only in the chips' qemu-system-arm, never the mipsel board.
+
+**(c) trsync lateness - NOT committed, ready**: ~/scribbler-work/src/u1-perf-job/
+c-trsync-renewal-due.patch (applies to HEAD; stand-alone tests updated, 68 pass). The first
+version (lateness from this chip's own report) did not hold on the U1 (G28/mesh median 1.42
+unchanged): with several chips Klipper renews from the OLDEST chip's report. The reworked one:
+the board is due to renew at most report_ticks after its last renewal (or after this chip's
+first report, for the deadline sent with the start); span = deadline - that due time; nothing
+is late before it. Evidence: K1C print start (G28 + prtouch) "Klipper late" max 1.66 -> 1.05,
+time lost to trsync slowing 25.1 -> 0.7 s, complete, no errors; Hi G28 1.66 -> <=1.07, "keeping
+chips in sync" samples 24 -> 11, no errors; U1 G28 trsync events 1.42-1.5 -> 1.01-1.02, mesh
+events mostly 1.01-1.06. Missing: a U1 mesh time/factor before/after on a quiet host (the two
+runs had load 13-32, the board itself "busy" 89 of 102 samples) - run `SKIP_IDLE=1
+bin/run3.sh OUT bins/head` and `... bins/headc2` back to back (bins/ hold the builds), then
+commit.
+
+**The board's idle cost (RK3562, MTTCG, no icount; ~100 % of a core) - found, not fixed.**
+A private counting build (instr-cpus.c / instr-cpu-common.c in the job dir; never committed):
+idle, per second: **245,000 BQL acquisitions, 28,500 of them contended by vCPU threads** (each a
+futex sleep/wake: the 8-11k voluntary switches per vCPU thread); exec-loop passes 2300-3100 per
+vCPU; halt waits 380-560 per vCPU, woken by interrupts (by queued work only 20-90); TLB-flush
+work from guest broadcast TLBIs ~900/s (range 865, all 35, page 5) - small at idle (it
+dominates while the guest boots: 9000/s). So the lead is the BQL: ~235k/s of it is not the exec
+loop - MMIO/system-register accesses under the BQL. Next: count BQL takers by MemoryRegion /
+cp-reg (a guest polling a register in a loop?), then make that path cheaper or lock-free where
+truthful. The main thread: 5500 wakes/s, 7 %.
+
+**Left, ranked**
+1. (c): the quiet-host U1 mesh run, then commit (tell main first).
+2. The stall watch treating host overload as a stuck chip (the owner's item, 2026-12-03 night):
+   at load 23-27 every printer logged 25-41 ms "stalls" and sat at 20x. Fix in the dynamic
+   control (all emulators missing beats together = host starvation; ramp by real lag; the beat
+   thread's own oversleep discounted); prove with stress at high load and a SIGSTOPped chip.
+3. The board's BQL traffic (above).
+4. The OHCI frame timer (1000/s on the board's main loop for the gs_usb bulk IN): our
+   usb_chip_link answers NAKs locally, so a frame costs a list walk on the board only, not a
+   message to the chip; a lazily kept frame number would be needed to skip frames (Linux reads
+   HccaFrameNumber) - not cheap.
+5. The view window's cost, the K3 before/after (a)+(b), the main chip's remaining 2000+1500
+   main-loop/monitor wakes, the K1C chips' busy firmware.
+
+Fast-forward while idle can build on (b): an idle chip now computes its own next deadline
+(icount_vcpu_idle_wait_ns()); jumping the shared clock needs every emulator's (the board's
+too - it has no icount). Simulated chips on the U1: an idle head is now 3.5 % of a core,
+mostly its firmware's own SysTick (2387/s) and TIM (499/s) - a simulated head would save that
+but not much more.
