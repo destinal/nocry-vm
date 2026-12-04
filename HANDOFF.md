@@ -10059,3 +10059,66 @@ GrumpyScreen's, read for the protocol and the screen; fw/: the printer's 8821cu.
   modelled (the buzzer job holds that file); the debugfs-on-a-journalled-image trap: writing
   usershare by hand while its journal needs recovery got undone at the next boot (the launcher's
   disk::Fs settles the journal first - use it, not raw debugfs).
+
+## Creator 5: the buzzer (X2600 PWM, melodies as samples) and the door/lid switches (2026-12-04)
+
+Commits d98b91e (buzzer), 885d1c9 (doors). Work folder ~/scribbler-work/c5buzz (private
+builds; scripts/make_midi.py writes the test MIDI, scripts/pcm_check.py prints a sound log's
+sample runs and their pitches). (This job did not touch x2000.c.)
+
+**Buzzer facts** (from the printer's soc_pwm.ko - Ingenic's module_driver/soc/x2600_510/pwm -
+read in its code, its device tree, OpenCreator's creator5_beeper.py, creator5_midi.py,
+chelper/c5_buzzer.c): PWM block 0x13610000, 16 channels; ENS 0x00 / ENC 0x04 (write 1s), EN
+0x08, UPT 0x10 (a channel takes the WCFG written), BUSY 0x14, CCFG 0x40+4n bits 15:0 = divider-1
+("prescale"), WCFG 0x80+4n = high ticks << 16 | low ticks, 0x24/0x28 output levels, DMA from
+0x100 (not modelled). Clock: CPM 0x6c (bits 31:30 source APLL/MPLL/EPLL, 7:0 divider-1); the
+driver asks 500 MHz, gets APLL/3. The buzzer: channel 13 = PC12 ("pc12"; seen: cmd_pwm set_wc
+pc12 wrote channel 13's WCFG). APLL now 1152 MHz (the SPL's global info on the eMMC holds
+1152000000; lpj 11476992), so PWM clock 384 MHz = OpenCreator's measured 64 MHz at prescale 6.
+**The K1 family**: its kernel has the X2000 variant of the same driver (soc/x2000/pwm) but uses
+it only for the backlight (pwm_backlight on PC00); its sound is the codec (stock) and
+cmd_pwm_audio (DMA mode) is in the CFS-C image with no caller found. The model is mapped only
+where the layout has `pwm` (X2600): the X2000E keeps the catch-all, nothing changes for it.
+
+**Sound notes**: a new line kind `<wall> <machine> buzzer pcm 16000 <base64 bytes>` (each byte the
+mean level over 1/16000 s of machine time; 20 ms a line; begins at a level change, ends after a
+block without one; a lone step is not told). sound.rs: `Pcm`, `Event.pcm`, `Tone.pcm` (a run of
+blocks under 30 ms apart = one entry, "samples, 16000 a second N ms"), `Stream` in the Mixer
+(80 ms late, 20 Hz DC follower, 5 kHz low-pass, x2 of FULL; the last block looped for up to
+150 ms while the next is late - a slow printer's melody stays continuous), `wav()` writes runs.
+Status "sound.last" gets "samples". An older launcher skips pcm lines.
+
+**Doors**: cfg.rs "doors": {"door"|"lid": {pin, closed_low}} from gcode buttons named *door*/*lid*
+("top"/"lid" -> lid). World `door_open` (bit 0 door, bit 1 lid) at the END of World (after the
+stall watch's fields). control door=open|closed, lid=open|closed; status "doors": {door_open,
+lid_open}; window: "Doors" checkboxes; 3D: looks.json parts with "shown": "door shut|door
+open|lid shut|lid open" (scene3d.h setDoors) - the open door on its left hinge, the lid tipped
+back (a guess).
+
+**SEEN** (private builds of the tree at 9e8b623 + these, Creator 5 Pro from
+c5-emmc-oc-installed.img with ocfw chips, adb=on; no speed-ups; printer deleted after):
+- startup tune and BEEP as tones (784...2093 Hz; BEEP 2500 Hz 50 %, 300 ms machine time);
+- C5_MIDI FILE=twinkle.mid (my own file, traditional tune + bass + drums, pushed to
+  config/midi): 8 s of samples, pitches C5 C5 G5 G5 A5 A5 G5 F5 E5 D5 C5 and the bass (FFT of the
+  log and of `scribbler sound --wav`); the host was loaded: the machine made the samples at about
+  half real time (wall 1.5-2x the samples' length); a window with SCRIBBLER_SOUND_DEVICE=none
+  followed them (sound say: tones counted, sounding=1). Not played on a real sound card here.
+- doors: frontDoor/topDoor RELEASED with door=open/lid=open, PRESSED when closed; C5_DOORS;
+  door notify on: `_OC_DOOR_CHECK` with the lid open -> "!! The top door is open at print start" +
+  beep; a running print (a file of G4 P500 lines; a line "C5_PRINT_START.NONE" keeps
+  auto_creator5_start from starting a real print start) with the door opened -> "!! The front
+  door was opened during the print" + 2500 Hz beep. (A single long G4 holds the gcode queue: the
+  button's macro waits for it - that is Klipper's behaviour.) Window picture open/shut checked.
+- APLL change: apll/cpu_clk 1152 MHz in the console, UART base_baud unchanged (APB), clock source
+  the 24 MHz OST (guest 20.03 s for a 20 s sleep), the four chips connect (gd32h737vgt6,
+  n32g455ccl7, n32g455rel7, n32g430f8s7), Klipper ready, GrumpyScreen on the screen.
+- K1C from k1c-stock on the same emulators: Klipper ready, screen as usual (home + update offer);
+  no sound notes (as before: its codec is not emulated).
+- cargo test (also on the committed tree alone), Windows check, PRINTER_BOARDS_TEST 87/87,
+  describe-all 24 identical, GUI built (with Qt Multimedia).
+
+**Open**: the toolchanger's "Door ... is open while chamber heater is enabled" refusal not run;
+the open-lid geometry is a guess; a real-card listening test of the samples; a melody on a host
+slower than real time is stretched by repeating 20 ms blocks (audible warble) - an emulator that
+keeps up plays it clean; the DMA mode (cmd_pwm_audio) not modelled. The eBoard "exit 0" seen twice
+here is the launcher's false "off" (another job).
