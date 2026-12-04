@@ -22,7 +22,7 @@
   "usb": {"option": "usb=on", "hub": "usb2", "stick": {"bus": "usb-bus.0"}},
   "shell": {"uart": 3, "option": ""},
   "adb": {"network": true, "guest_port": 5555, "arch": "mips", "uart": 5},
-  "chips": {"bootloader": true, "writable": true}
+  "chips": {"bootloader": true, "writable": true, "line_rate": true}
  },
  "t113": {
   "name": "T113 mainboard", "soc": "Allwinner T113-i", "family": "allwinner-t113",

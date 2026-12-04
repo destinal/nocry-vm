@@ -1273,15 +1273,16 @@ mod tests {
                     -nic user,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125");
 
         let k1 = Board::by_id("k1").unwrap();
+        // (its chips' lines carry bytes at the baud rate: line-rate=on, since 2026-12-04)
         // its console is ttyS2; a chip on the last UART too, to see the order
         let chips = [chip(0, "mcu", 1), chip(1, "nozzle", 3), chip(2, "bed", 4), chip(3, "spare", 9)];
         assert_eq!(line(&chip_args(&k1, &Value::Null, &chips[1], Path::new("/m/fw/nozzle.bin"), &mut ends)),
-                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world,bootloader=on -kernel /m/fw/nozzle.bin \
+                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world,bootloader=on,line-rate=on -kernel /m/fw/nozzle.bin \
                     -serial unix:nozzle.sock,server=on,wait=off -monitor unix:nozzle-mon.sock,server=on,wait=off -qmp unix:nozzle-qmp.sock,server=on,wait=off");
         // the K1's chips start in Creality's loader, which takes a new program (SimpleAF's Kalico)
         let flash = ChipFlash { hw: "noz0_120_G30".into(), file: Path::new("/m/chip-flash/nozzle.bin").into() };
         assert!(line(&chip_args_with(&k1, &Value::Null, &chips[1], Path::new("/m/chip-flash/nozzle.bin"), &mut ends, Some(&flash)))
-                .contains("chip=1,world=world,bootloader=on,boot-hw=noz0_120_G30,boot-flash=/m/chip-flash/nozzle.bin -kernel /m/chip-flash/nozzle.bin "));
+                .contains("chip=1,world=world,bootloader=on,line-rate=on,boot-hw=noz0_120_G30,boot-flash=/m/chip-flash/nozzle.bin -kernel /m/chip-flash/nozzle.bin "));
         let settings = json!({"network": "none", "tb_size": 512});
         let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);

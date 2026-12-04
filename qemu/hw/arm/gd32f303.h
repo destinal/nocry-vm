@@ -203,6 +203,7 @@ struct GD32State {
     int64_t (*count_steady)(void *board, int pin);
     /* a chip without a program (gd32_sim()): where the bytes of its line go instead of to a firmware */
     void (*sim_rx)(void *board, const uint8_t *buf, int size);
+    uint32_t sim_baud;                  /* its line's divider (gd32_sim_baud()), kept through a reset */
 };
 
 /*
@@ -272,6 +273,7 @@ uint32_t gd32_tim_clk(GD32State *s);
 
 /* a chip without a program: a model of its firmware has its line and its pins (gd32f303.c, "a chip without a program") */
 void gd32_sim(GD32State *s, void (*rx)(void *board, const uint8_t *buf, int size));
+void gd32_sim_baud(GD32State *s, uint32_t baud);
 void gd32_sim_send(GD32State *s, const uint8_t *buf, int len);
 void gd32_sim_pin(GD32State *s, int pin, int level, bool pull);
 

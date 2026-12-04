@@ -314,11 +314,11 @@ mod tests {
         let nozzle = Chip { n: 1, name: "nozzle".into(), firmware: "nozzle.bin".into(), uart: 1, usb: false, stand_in_as: None };
         let settings = json!({"chip.nozzle": "simulated"});
         assert_eq!(line(chip_args(&k1, &settings, &nozzle, std::path::Path::new("/m/fw/noz,1.bin"), &mut ends)),
-                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world,bootloader=on,sim=/m/fw/noz,,1.bin \
+                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world,bootloader=on,line-rate=on,sim=/m/fw/noz,,1.bin \
                     -serial unix:nozzle.sock,server=on,wait=off -monitor unix:nozzle-mon.sock,server=on,wait=off -qmp unix:nozzle-qmp.sock,server=on,wait=off");
         let mcu = Chip { n: 0, name: "mcu".into(), firmware: "mcu.bin".into(), uart: 7, usb: false, stand_in_as: None };
         let l = line(chip_args(&k1, &settings, &mcu, std::path::Path::new("/m/fw/mcu.bin"), &mut ends));
-        assert!(l.contains("chip=0,world=world,bootloader=on -kernel /m/fw/mcu.bin ") && !l.contains("sim="));
+        assert!(l.contains("chip=0,world=world,bootloader=on,line-rate=on -kernel /m/fw/mcu.bin ") && !l.contains("sim="));
     }
 
     /// The replay comparison (tools/simchip-replay.py): recorded conversations of emulated chips

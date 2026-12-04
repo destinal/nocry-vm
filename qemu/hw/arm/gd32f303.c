@@ -936,11 +936,14 @@ static int usart_can_take(GD32State *s)
     if (s->whole) {
         return sizeof(s->rxq) - s->rxq_len;
     }
-    if (s->boot || s->sim_rx) {
+    if (s->boot) {
         return 1;
     }
     if (s->us_paced && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < s->us_rx_free_at) {
         return 0;                   /* the next byte is still on its way (usart_rx_timer) */
+    }
+    if (s->sim_rx) {
+        return 1;
     }
     return (s->us_ctl[0] & (1 << 13 | 1 << 2)) == (1 << 13 | 1 << 2) && !(s->us_stat & US_RBNE);
 }
@@ -955,8 +958,10 @@ static int usart_can_take(GD32State *s)
  * milliseconds, and it filled the chip's queue of moves past its end ("Move queue overflow").
  * With it, a byte takes its ten bits' time, and the next one cannot come before.
  * The bit rate is the register's divider of the clock this USART runs on (us_clk): 60 MHz in
- * an F303 clocked as Creality's firmware does it (260: 230400), 150 MHz in an H737 (651); an
- * E230's is not worked out: not paced.
+ * an F303 clocked as Creality's firmware does it (260: 230400), 150 MHz in an H737 (651), 72 MHz
+ * in an E230 (its USART0 on APB2 at the CPU's clock: Creality's and Kalico's firmware write 313
+ * for 230400).  A simulated chip (gd32_sim()) has no firmware to set the divider: gd32_sim_baud()
+ * gives it the dictionary's rate, and its model gets each byte when the byte has come.
  */
 static void usart_rx_timer(void *opaque)
 {
@@ -1021,6 +1026,13 @@ static void usart_take(GD32State *s, const uint8_t *buf, int size)
         } else {
             s->boot_left--;
         }
+    }
+    if (s->us_paced && s->us_baud && s->sim_rx) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+        /* (usart_can_take() gives a simulated chip one byte at a time while the line is paced) */
+        s->us_rx_free_at = MAX(s->us_rx_free_at, now) + (int64_t)size * (s->us_baud & 0xffff) * 10 * NANOSECONDS_PER_SECOND / s->us_clk;
+        timer_mod(s->us_rx_timer, s->us_rx_free_at);
     }
     if (s->sim_rx) {
         s->sim_rx(s->board, buf, size);     /* a chip without a program: the bytes are its model's (gd32_sim()) */
@@ -1264,6 +1276,14 @@ static void usart_send(GD32State *s, uint8_t ch)
 void gd32_sim(GD32State *s, void (*rx)(void *board, const uint8_t *buf, int size))
 {
     s->sim_rx = rx;
+}
+
+/* the line's rate for a chip without a program, which sets no divider of its own (gd32_line_rate()) */
+void gd32_sim_baud(GD32State *s, uint32_t baud)
+{
+    if (s->us_clk && baud) {
+        s->us_baud = s->sim_baud = (s->us_clk + baud / 2) / baud;
+    }
 }
 
 /* what the model says to the printer's computer */
@@ -2437,7 +2457,7 @@ void gd32_reset(GD32State *s)
     }
     s->us_stat = US_TC | US_TBE;
     memset(s->us_ctl, 0, sizeof(s->us_ctl));
-    s->us_baud = 0;
+    s->us_baud = s->sim_baud;           /* (0 but for a chip without a program: gd32_sim_baud()) */
     s->us_fcs = 0;
     usart_update(s);
     if (s->family == GD32_H737) {
@@ -2497,7 +2517,7 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     s->family = family;
     s->hz = h737 ? GD32H737_HZ : e230 ? 72000000 : GD32_HZ;
     s->nport = h737 ? GD32_PORTS : GD32_NPORT;
-    s->us_clk = h737 ? GD32H737_HZ / 4 : e230 ? 0 : 60000000;
+    s->us_clk = h737 ? GD32H737_HZ / 4 : e230 ? 72000000 : 60000000;
     s->sysclk = clock_new(owner, n_clk);
     clock_set_hz(s->sysclk, s->hz);
 

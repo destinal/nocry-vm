@@ -359,6 +359,7 @@ static void sim_chip_init(BoardState *s)
     g_autofree char *fw = NULL, *more = NULL;
     char *json;
     size_t fw_len, json_len, at, zlen;
+    unsigned long baud;
     KsHw mine = hw;
     GError *err = NULL;
 
@@ -379,6 +380,12 @@ static void sim_chip_init(BoardState *s)
     c->mcu = &s->mcu[s->chip];
     sim_dict_value(json, "version", c->version, sizeof(c->version));
     sim_dict_value(json, "MCU", c->mcu_name, sizeof(c->mcu_name));
+    {
+        /* the line's rate, for when it is paced (line-rate=on): the dictionary's SERIAL_BAUD */
+        const char *b = strstr(json, "\"SERIAL_BAUD\"");
+
+        baud = b && strchr(b, ':') ? strtoul(strchr(b, ':') + 1, NULL, 10) : 0;
+    }
     more = ks_dict_augment(json, json_len, name, &c->added);
     if (more) {
         uLongf zcap = compressBound(strlen(more));
@@ -404,6 +411,7 @@ static void sim_chip_init(BoardState *s)
     /* the processor never starts */
     CPU(c->mcu->armv7m.cpu)->start_powered_off = true;
     gd32_sim(c->mcu, sim_rx);
+    gd32_sim_baud(c->mcu, baud);
     qemu_register_reset(sim_chip_reset, c);
     info_report("simulated chip \"%s\": Klipper %s for %s at %.0f Hz, from %s%s", name, c->version, c->mcu_name, c->k->freq, s->sim_fw,
                 c->added ? "; commands without a model are named in the dictionary's static strings" : "; the dictionary as the firmware has it");
