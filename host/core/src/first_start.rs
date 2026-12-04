@@ -20,7 +20,22 @@
 //! - snapmaker/bed_mesh_default.json: the heated bed leveling's 13 x 13 mesh;
 //! - snapmaker/input_shaper.json: the vibration compensation's result.
 //!
-//! The region (Global, "int") the guide sends to Snapmaker's cloud service is not written: it
+//! Creality's K1C and K1 SE (firmware 1.3; recipe k1c-stock): in the `userdata` partition
+//! (/usr/data), creality/userdata/config/system_config.json, which master-server keeps and the
+//! screen app reads - the language (English), the privacy policy agreed and the self-check done
+//! (user_info: language 1, agree_privacy 1, self_test_sw 0; the first start's defaults are 1, 0
+//! and 1, as master-server's log of the golden printer says). Nothing else: the self-check's
+//! heating and fan items measure nothing that is kept, and its input shaping ends in key:2000 on
+//! these emulated printers, so no shaper is saved - the golden printers' printer.cfg is the
+//! firmware's own. A new printer's userdata is blank (the firmware formats it at its first
+//! start, with mke2fs, when it does not mount): it is formatted here (ext4, `ext4::make`), which
+//! the firmware then checks and mounts as it is. Given only user_info, master-server fills in the
+//! rest of the file at the first start (device_info from the sn_mac record, the other defaults),
+//! as seen. Not the K1 (no golden printer: what its self-check keeps is not known), not the K1 Max
+//! (its self-check's AI camera item never ends; its shaper and mesh would be kept), not the
+//! CFS-C line (its first start empties userdata).
+//!
+//! The U1's region (Global, "int") the guide sends to Snapmaker's cloud service is not written: it
 //! lives beside the LAN access code in printer_data/mqtt/client.json, which unisrv keeps; it
 //! matters only for Snapmaker's cloud. The Wi-Fi network is joined as for every U1 (`snapmaker::join_wifi`).
 
@@ -37,12 +52,16 @@ pub const KEY: &str = "skip_setup";
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     SnapmakerU1,
+    /// the K1C and K1 SE on Creality's 1.3 line
+    K1,
 }
 
 fn kind(model: &Value) -> Option<Kind> {
     let id = model["line_of"].as_str().or(model["id"].as_str()).unwrap_or("");
     match id {
         "snapmaker-u1" => Some(Kind::SnapmakerU1),
+        // (the CFS-C line is a model of its own with "line_of": its id is checked, not the line's)
+        "k1c" | "k1-se" if model["development"].is_null() => Some(Kind::K1),
         _ => None,
     }
 }
@@ -56,6 +75,7 @@ pub fn supported(model: &Value) -> bool {
 pub fn offer(model: &Value) -> Value {
     match kind(model) {
         Some(Kind::SnapmakerU1) => json!({"can": true, "skips": "the first-start pages (language, region, terms, network, account) and the Device Calibration (nozzle cleaning, tool head offsets, bed leveling, vibration compensation)"}),
+        Some(Kind::K1) => json!({"can": true, "skips": "the first-start pages (language, shipping screws, welcome, privacy policy, network, time zone, Creality Cloud) and the self-check (nozzle and bed heating, fans, input shaping)"}),
         None => json!({"can": false, "why": "Not worked out for this printer yet."}),
     }
 }
@@ -207,6 +227,75 @@ fn u1_remove(image: &Path, fs_ok: &dyn Fn(&disk::Fs) -> Result<()>) -> Result<Ve
     Ok(vec!["the screen's first-start state and the calibration results removed, as the printer's factory reset removes them: the next start shows the first-start pages".into()])
 }
 
+// ---- Creality's K1C and K1 SE
+
+const K1_PART: &str = "userdata";
+const K1_CONFIG_DIR: &str = "/creality/userdata/config";
+const K1_CONFIG: &str = "/creality/userdata/config/system_config.json";
+/// user_info after the first-start pages and the self-check (the golden printers k1c-stock and
+/// k1-se-stock), and as the first start makes it.
+const K1_DONE: [(&str, i64); 3] = [("language", 1), ("agree_privacy", 1), ("self_test_sw", 0)];
+const K1_NEW: [(&str, i64); 3] = [("language", 1), ("agree_privacy", 0), ("self_test_sw", 1)];
+
+/// The file with `values` in user_info: the printer's own where it has one (it was started),
+/// else user_info alone, which master-server completes.
+fn k1_config(old: &[u8], values: &[(&str, i64)]) -> Value {
+    let mut c: Value = serde_json::from_slice(old).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    if !c["user_info"].is_object() {
+        c["user_info"] = json!({});
+    }
+    for (k, v) in values {
+        c["user_info"][*k] = json!(v);
+    }
+    c
+}
+
+/// Whether a file system starts at `offset` (ext's magic).
+fn has_fs(image: &Path, offset: u64) -> Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(image)?;
+    let mut sb = [0u8; 2];
+    f.seek(SeekFrom::Start(offset + 1024 + 56))?;
+    f.read_exact(&mut sb)?;
+    Ok(sb == [0x53, 0xef])
+}
+
+fn k1_write(image: &Path, scratch: &Path, on: bool, fs_ok: &dyn Fn(&disk::Fs) -> Result<()>) -> Result<Vec<String>> {
+    let (offset, bytes) = disk::partition_range(image, K1_PART).ok_or_else(|| anyhow!("the image has no {K1_PART} partition"))?;
+    let mut lines = Vec::new();
+    if !has_fs(image, offset)? {
+        if !on {
+            return Ok(vec!["nothing to remove: the printer has not been started".into()]);
+        }
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(image)?;
+        crate::ext4::make(&mut f, offset, bytes, "")?;
+        f.sync_all()?;
+        lines.push(format!("{K1_PART} formatted (ext4), as the firmware formats it at its first start; it mounts it as it is"));
+    }
+    let fs = disk::Fs { image, offset };
+    fs_ok(&fs)?;
+    let old = fs.read(K1_CONFIG);
+    if !on && old.is_empty() {
+        return Ok(vec!["nothing to remove".into()]);
+    }
+    let data = serde_json::to_vec_pretty(&k1_config(&old, if on { &K1_DONE } else { &K1_NEW }))?;
+    fs.mkdirs(K1_CONFIG_DIR)?;
+    let tmp = scratch.join("first-start.tmp");
+    std::fs::write(&tmp, &data)?;
+    let r = fs.write(K1_CONFIG, &tmp);
+    let _ = std::fs::remove_file(&tmp);
+    r?;
+    if fs.read(K1_CONFIG) != data {
+        bail!("could not write {K1_CONFIG} into the printer's storage");
+    }
+    lines.push(if on {
+        "the first-start pages and the self-check done: English, privacy policy agreed, self-check passed (system_config.json user_info; no calibration result is kept by this printer's self-check)".to_string()
+    } else {
+        "the first start's values back in system_config.json (self-check to do, privacy policy not agreed): the next start shows the first-start pages".to_string()
+    });
+    Ok(lines)
+}
+
 // ---- for the printer
 
 /// Writes the state on a printer that is off; `on` false removes it again. Lines of what was done.
@@ -227,6 +316,7 @@ pub fn apply(m: &Machine, on: bool) -> Result<Vec<String>> {
             u1_write(&m.image(), &m.dir, &desc, &ok)
         }
         (Kind::SnapmakerU1, false) => u1_remove(&m.image(), &ok),
+        (Kind::K1, on) => k1_write(&m.image(), &m.dir, on, &ok),
     }
 }
 
@@ -243,6 +333,19 @@ pub fn check(v: &Value) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn k1_state() {
+        // a printer never started: user_info alone
+        assert_eq!(k1_config(b"", &K1_DONE), json!({"user_info": {"language": 1, "agree_privacy": 1, "self_test_sw": 0}}));
+        // a started one: its own file, three values changed
+        let own = br#"{"device_info": {"model": 1007}, "user_info": {"language": 3, "self_test_sw": 1, "agree_privacy": 0, "time_zone": "UTC+08:00"}}"#;
+        let c = k1_config(own, &K1_DONE);
+        assert_eq!(c["device_info"]["model"], 1007);
+        assert_eq!(c["user_info"]["time_zone"], "UTC+08:00");
+        assert_eq!((c["user_info"]["self_test_sw"].clone(), c["user_info"]["agree_privacy"].clone(), c["user_info"]["language"].clone()), (json!(0), json!(1), json!(1)));
+        assert_eq!(k1_config(own, &K1_NEW)["user_info"]["self_test_sw"], 1);
+    }
 
     #[test]
     fn u1_state() {
@@ -273,6 +376,7 @@ mod tests {
         assert_eq!(u1_mesh()["profile"]["points"].as_array().unwrap().len(), 13);
         assert_eq!(u1_shaper()["axis_y"]["freq"], 44.0);
         assert!(supported(&json!({"id": "snapmaker-u1"})) && !supported(&json!({"id": "k3"})));
+        assert!(supported(&json!({"id": "k1c"})) && !supported(&json!({"id": "k1c-cfsc", "line_of": "k1c", "development": "initramfs"})) && !supported(&json!({"id": "k1-max"})));
         assert!(check(&json!("on")).unwrap() && !check(&json!("off")).unwrap() && check(&json!("maybe")).is_err());
     }
 }

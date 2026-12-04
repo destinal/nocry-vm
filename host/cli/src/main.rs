@@ -48,7 +48,7 @@ const USAGE: &str = "usage: scribbler <command>
                                      skip_setup=on (a tweak, less faithful than the printer; off unless chosen): the
                                      printer starts at its home screen, ready - what its first-start pages and device
                                      calibration leave in its storage is written there (the calibration results as that
-                                     calibration measures the simulated printer). The Snapmaker U1 so far. Shown in the
+                                     calibration measures the simulated printer). The Snapmaker U1, K1C and K1 SE so far. Shown in the
                                      printer's window and among run-test's speed-ups; set ID skip_setup=off removes it.
   where [--tools]                    the folder the printers are kept in; --tools: also the emulators, debugfs and the
                                      adb daemons this program would use, and where it looks for them

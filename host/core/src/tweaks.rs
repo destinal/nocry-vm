@@ -56,10 +56,8 @@ pub fn is_setting(key: &str) -> bool {
 /// The tweak is for this model: the models it names ("applies": {"models"}), else all.
 fn for_model(t: &Value, model: &Value) -> bool {
     match t["applies"]["models"].as_array() {
-        Some(ids) => {
-            let id = model["line_of"].as_str().or(model["id"].as_str()).unwrap_or("");
-            ids.iter().any(|m| m == id || *m == model["id"])
-        }
+        // (by the model's own id: a firmware line of its own is a model of its own here)
+        Some(ids) => ids.iter().any(|m| *m == model["id"]),
         None => true,
     }
 }
@@ -533,7 +531,7 @@ pub fn set(m: &mut Machine, id: &str, value: &Value) -> Result<Value> {
         Some("emulator") => notes.push(if m.running() { "takes effect at the printer's next start" } else { "from the next start" }.to_string()),
         Some("image") => {
             let lines: Vec<String> = m.meta["first_start"]["written"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            notes.push(if lines.is_empty() { "removed from the printer's storage: the next start shows its first-start pages".to_string() }
+            notes.push(if lines.is_empty() { "undone in the printer's storage: the next start shows its first-start pages".to_string() }
                        else { format!("written into the printer's storage, from the next start: {}", lines.join("; ")) });
         }
         _ => {

@@ -64,10 +64,10 @@
     {
       "id": "skip_setup",
       "label": "Skip the first-start pages and calibration",
-      "description": "The printer starts at its home screen, ready, instead of with its first-start pages and device calibration: what they leave in its storage when they end is written there while it is off (the screen's state, and the calibration results that calibration measures on this simulated printer: nozzle offsets, a flat bed mesh, vibration compensation). Off again: removed, as the printer's own factory reset removes them.",
+      "description": "The printer starts at its home screen, ready, instead of with its first-start pages and device calibration: what they leave in its storage when they end is written there while it is off (the screen's state, and the calibration results that calibration measures on this simulated printer: on the U1 nozzle offsets, a flat bed mesh, vibration compensation; the K1C's and K1 SE's self-check keeps none). Off again: removed, as the printer's own factory reset removes them.",
       "warning": "Less faithful than the printer: a new printer asks for both. Leave it off to test the first start, the guide or the calibrations.",
       "layer": "image",
-      "applies": {"firmware": ["stock"], "models": ["snapmaker-u1"]},
+      "applies": {"firmware": ["stock"], "models": ["snapmaker-u1", "k1c", "k1-se"]},
       "value": {"kind": "switch", "default": "off"},
       "read": {"setting": "skip_setup"},
       "apply": {"setting": "skip_setup"},
