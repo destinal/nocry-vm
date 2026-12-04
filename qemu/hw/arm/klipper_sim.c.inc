@@ -98,6 +98,7 @@ enum {
     KR_ADXL_DATA, KR_ADXL_STATUS, KR_BUTTONS_STATE, KR_COUNTER_STATE, KR_NEOPIXEL_RESULT, KR_FAN_STATUS,
     KR_DEBUG_PRTOUCH, KR_WRITE_SWAP, KR_READ_SWAP, KR_DEAL_AVGS, KR_READ_PRES, KR_RUN_PRES, KR_RUN_STEP,
     KR_MANUAL_PRES, KR_MANUAL_STEPS,
+    KR_BULK_DATA, KR_BULK_STATUS, KR_LCP_STATE,     /* the newer form of a sensor's stream; Kalico's load cell probe */
     KR_N
 };
 static const struct { const char *name, *args; } ks_rsps[KR_N] = {
@@ -131,12 +132,16 @@ static const struct { const char *name, *args; } ks_rsps[KR_N] = {
     [KR_RUN_STEP] = { "result_run_step_prtouch", "oid index tri_time tick0 tick1 tick2 tick3 step0 step1 step2 step3" },
     [KR_MANUAL_PRES] = { "resault_manual_get_pres", "oid index tri_time tri_chs buf_cnt tick_0 ch0_0 ch1_0 ch2_0 ch3_0 tick_1 ch0_1 ch1_1 ch2_1 ch3_1" },
     [KR_MANUAL_STEPS] = { "result_manual_get_steps", "oid index tri_time tick0 tick1 tick2 tick3 step0 step1 step2 step3" },
+    [KR_BULK_DATA] = { "sensor_bulk_data", "oid sequence data*" },
+    [KR_BULK_STATUS] = { "sensor_bulk_status", "oid clock query_ticks next_sequence buffered possible_overflows" },
+    [KR_LCP_STATE] = { "load_cell_probe_state", "oid is_homing_trigger trigger_ticks" },
 };
 
 /* ---- what an oid can be ---- */
 
 enum { KO_NONE, KO_DIGITAL_OUT, KO_STEPPER, KO_ENDSTOP, KO_TRSYNC, KO_ANALOG_IN, KO_TMCUART, KO_SPI, KO_ADXL,
-       KO_BUTTONS, KO_COUNTER, KO_NEOPIXEL, KO_FANCHECK, KO_PRES, KO_ZSTEP };
+       KO_BUTTONS, KO_COUNTER, KO_NEOPIXEL, KO_FANCHECK, KO_PRES, KO_ZSTEP,
+       KO_HX711S, KO_LCP, KO_SOS };     /* klipper_sim_kalico.c.inc */
 
 typedef struct KsQueued {               /* a queue_digital_out not yet begun */
     uint64_t clock;
@@ -271,6 +276,26 @@ struct KsObj {
             int ring_n, send_at;
             uint32_t tri_time;
         } zs;
+        struct {                                /* HX711s read together (klipper_sim_kalico.c.inc) */
+            int n, dout[4], sclk[4], lcp;
+            uint32_t rest_ticks;
+            uint16_t sequence;
+            uint8_t data[48];
+            int data_count;
+        } hx;
+        struct {                                /* the load cell probe */
+            int sos, trsync;
+            bool homing, is_homing_trigger;
+            uint8_t reason, error_reason;
+            uint64_t home_clock;
+            int32_t safety_min, safety_max, tare, grams_per_count;
+            uint32_t trigger_grams, trigger_ticks;
+        } lcp;
+        struct {                                /* its filter: second-order sections */
+            int max, n, int_bits;
+            int32_t raw[4][5];
+            double c[4][5], s[4][2];
+        } sos;
     } u;
 };
 
@@ -1565,7 +1590,7 @@ static KsObj *ks_adxl_spi(KSim *k, KsObj *o)
 
 static void ks_adxl_report(KSim *k, KsObj *o)
 {
-    ks_send(k, KR_ADXL_DATA, (const int64_t[]){ o->oid, o->u.adxl.sequence, o->u.adxl.data_count }, o->u.adxl.data, o->u.adxl.data_count);
+    ks_send(k, k->rsp[KR_ADXL_DATA].have ? KR_ADXL_DATA : KR_BULK_DATA, (const int64_t[]){ o->oid, o->u.adxl.sequence, o->u.adxl.data_count }, o->u.adxl.data, o->u.adxl.data_count);
     o->u.adxl.data_count = 0;
     o->u.adxl.sequence++;
 }
@@ -1639,8 +1664,16 @@ static void ks_adxl_status(KSim *k, KsObj *o)
         ks_spi_do(k, spi, out, in, 2);
     }
     /* the look at the chip took a transfer of two bytes: some tens of microseconds */
+    if (!k->rsp[KR_ADXL_STATUS].have) {
+        /* the newer form: what waits, in bytes - here and in the chip's queue */
+        KS_SEND(k, KR_BULK_STATUS, o->oid, (uint32_t)k->now, (uint32_t)ks_us(k, 20), o->u.adxl.sequence,
+                o->u.adxl.data_count + 5 * (in[1] & 0x7f), o->u.adxl.limit_count);
+        return;
+    }
     KS_SEND(k, KR_ADXL_STATUS, o->oid, (uint32_t)k->now, (uint32_t)ks_us(k, 20), o->u.adxl.sequence, o->u.adxl.data_count, in[1] & 0x7f, o->u.adxl.limit_count);
 }
+
+static bool ks_cmd_lacks(KSim *k, const char *name, int place);
 
 static void ks_query_adxl345(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
 {
@@ -1685,6 +1718,10 @@ static void ks_query_adxl345(KSim *k, const int64_t *a, const uint8_t *data, int
     o->u.adxl.sequence = o->u.adxl.limit_count = 0;
     o->u.adxl.data_count = 0;
     o->u.adxl.on = false;
+    if (ks_cmd_lacks(k, "query_adxl345", 1)) {
+        ks_timer_set(k, &o->tm, k->now);        /* the newer form has no clock: at once */
+        return;
+    }
     if (!ks_too_close(k, ks_clock64(k, a[1]))) {
         return;
     }
@@ -1978,6 +2015,7 @@ static void ks_query_fancheck(KSim *k, const int64_t *a, const uint8_t *data, in
 }
 
 #include "klipper_sim_prtouch.c.inc"
+#include "klipper_sim_kalico.c.inc"
 
 /* ---- the commands the engine has a model of: name, its arguments in the handler's order ('*': bytes, the place holds their count) ---- */
 
@@ -2040,6 +2078,7 @@ static const struct KsCmd {
     { "config_fancheck", "oid fan_num fan0_pin pull_up0 fan1_pin pull_up1 fan2_pin pull_up2 fan3_pin pull_up3 fan4_pin pull_up4", ks_config_fancheck },
     { "query_fancheck", "oid which_fan", ks_query_fancheck },
     KS_PRTOUCH_COMMANDS
+    KS_KALICO_COMMANDS
 };
 #define KS_NCMDS    ((int)(sizeof(ks_cmds) / sizeof(ks_cmds[0])))
 

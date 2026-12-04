@@ -325,17 +325,20 @@ static void sim_dict_value(const char *json, const char *key, char *out, size_t 
 /*
  * How many moves the firmware's queue holds (its "config" answer's move_count): what is left
  * of the chip's memory, so a number of the firmware build.  Those of Creality's K1 firmware
- * as their emulated chips say them; else Klipper's usual order of size for the chip.
+ * as their emulated chips say them, and of Kalico's builds for them (SimpleAF's: "v2026..."
+ * versions; as a real K1's klippy.log says them); else Klipper's usual order of size for the chip.
  */
-static int sim_move_count(const char *mcu)
+static int sim_move_count(const char *mcu, const char *version)
 {
-    static const struct { const char *mcu; int moves; } known[] = {
-        { "gd32f303xe", 3794 }, { "gd32f303xb", 1790 }, { "gd32e230x8", 1193 },
+    static const struct { const char *mcu; bool kalico; int moves; } known[] = {
+        { "gd32f303xe", false, 3794 }, { "gd32f303xb", false, 1790 }, { "gd32e230x8", false, 1193 },
+        { "gd32f303xe", true, 3949 }, { "gd32f303xb", true, 1914 }, { "gd32e230x8", true, 1650 },
     };
+    bool kalico = version[0] == 'v' && version[1] >= '0' && version[1] <= '9';
     unsigned i;
 
     for (i = 0; i < ARRAY_SIZE(known); i++) {
-        if (!strcmp(mcu, known[i].mcu)) {
+        if (!strcmp(mcu, known[i].mcu) && known[i].kalico == kalico) {
             return known[i].moves;
         }
     }
@@ -399,7 +402,7 @@ static void sim_chip_init(BoardState *s)
         c->as_firmware = true;
     }
     mine.opaque = c;
-    c->k = ksim_new(&mine, name, more ?: json, strlen(more ?: json), c->blob, c->blob_len, sim_move_count(c->mcu_name));
+    c->k = ksim_new(&mine, name, more ?: json, strlen(more ?: json), c->blob, c->blob_len, sim_move_count(c->mcu_name, c->version));
     g_free(json);
     if (!c->k) {
         error_report("sim: the dictionary in %s is not one a simulated chip can speak by (no CLOCK_FREQ, or no identify)", s->sim_fw);

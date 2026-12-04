@@ -662,6 +662,64 @@ static void test_no_model(void)
     CHECK(t_last(KR_CONFIG)->v[2] == 1);
 }
 
+/* Kalico's load cell probe on four HX711s (klipper_sim_kalico.c.inc), and the newer form of a sensor's stream */
+static void test_kalico(void)
+{
+    TMsg *m;
+    int i;
+
+    t_new(true);
+    t_configure(4);
+    CMD(110, "config_trsync", L(0));
+    CMD(111, "config_sos_filter", L(1), L(4));
+    CMD(112, "config_load_cell_probe", L(2), L(1));
+    CMD(113, "config_hx711s", L(3), L(4), L(1));
+    for (i = 0; i < 4; i++) {
+        CMD(114 + i, "add_hx711s", L(3), L(i), L(i), L(16 + i));
+    }
+    CMD(120, "finalize_config", L(1));
+    CMD(121, "hx711s_attach_load_cell_probe", L(3), L(2));
+    CMD(122, "sos_filter_set_active", L(1), L(0), L(2));
+    for (i = 0; i < 4; i++) {
+        T.gauge[i] = 1000 + i;
+    }
+    /* 100 counts a gram (grams_per_count 0.01 in Q2), trigger at 50 g: a sum 5000 above the tare */
+    CMD(130, "load_cell_probe_set_range", L(2), L(-100000), L(100000), L(4006), L(50), L((int64_t)(0.01 * (1 << 29))));
+    CMD(1000, "query_hx711s", L(3), L(1250));
+    t_run(20000);
+    m = t_last(KR_BULK_DATA);
+    CHECK(m && m->dlen == 48 && m->data[0] == (1000 & 0xff) && m->data[4] == (1001 & 0xff) && m->v[1] == t_count(KR_BULK_DATA) - 1);
+    CHECK(t_count(KR_BULK_DATA) == 15 / 3);
+    CMD(20001, "query_hx711s_status", L(3));
+    m = t_last(KR_BULK_STATUS);
+    CHECK(m && m->v[1] == 20001 && m->v[3] == 5 && m->v[4] == 0);
+    /* homing from 30000: nothing until the force passes 50 g */
+    CMD(25000, "trsync_start", L(0), L(26000), L(5000), L(4));
+    CMD(25001, "load_cell_probe_home", L(2), L(0), L(1), L(5), L(30000), L(1250), L(3));
+    T.gauge[0] = 1000 + 4000;               /* 40 g */
+    t_run(40000);
+    CHECK(!t_last(KR_TRSYNC_STATE) || t_last(KR_TRSYNC_STATE)->v[1] == 1);
+    T.gauge[0] = 1000 + 6000;               /* 60 g */
+    t_run(42500);
+    m = t_last(KR_TRSYNC_STATE);
+    CHECK(m && m->v[1] == 0 && m->v[2] == 1);
+    CMD(42501, "load_cell_probe_query_state", L(2));
+    m = t_last(KR_LCP_STATE);
+    CHECK(m && m->v[1] == 1 && m->v[2] > 40000 && m->v[2] <= 42500);
+    CMD(42502, "load_cell_probe_home", L(2), L(0), L(0), L(0), L(0), L(0), L(0));
+    CMD(42503, "query_hx711s", L(3), L(0));
+    t_run(60000);
+    CHECK(!T.k->shutdown);
+    /* the safety range: a sum outside it stops homing with the error reason */
+    CMD(60000, "trsync_start", L(0), L(61000), L(5000), L(4));
+    CMD(60001, "load_cell_probe_set_range", L(2), L(0), L(8000), L(4006), L(50), L((int64_t)(0.01 * (1 << 29))));
+    CMD(60002, "load_cell_probe_home", L(2), L(0), L(1), L(5), L(60002), L(1250), L(3));
+    CMD(60003, "query_hx711s", L(3), L(1250));
+    t_run(70000);
+    m = t_last(KR_TRSYNC_STATE);
+    CHECK(m && m->v[1] == 0 && m->v[2] == 5);
+}
+
 /* the probe: gauges on one chip, the Z motor on another, the swap line between them (here: one made-up board, pin 80) */
 static void test_probe(void)
 {
@@ -785,6 +843,7 @@ int main(void)
     test_numbers();
     test_basics();
     test_line();
+    test_kalico();
     test_steppers();
     test_late_and_full();
     test_outputs();
