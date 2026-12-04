@@ -29,7 +29,8 @@
  * comes late is sent at the next interval, the last one again meanwhile.  Frames are paced by the
  * guest's clock (QEMU_CLOCK_VIRTUAL): a guest slowed down asks for fewer.
  *
- * Properties: chardev, res (WxH, default 1280x720), fps (default 15), transfer (bulk | iso).
+ * Properties: chardev, res (WxH, default 1280x720), fps (default 15), transfer (bulk | iso),
+ * identity (generic | creality | flashforge: what a maker's own software looks for, below).
  * QOM "status": a JSON object (streaming, format, size, rate, counts, the USB address).
  *
  * Stand-alone test of the descriptors, the PROBE/COMMIT negotiation and the payload framing:
@@ -498,6 +499,7 @@ struct UvcState {
     char *transfer;
     char *identity;
     bool creality;
+    bool flashforge;
 
     UvcConf conf;
     /* the descriptors, made for this camera's sizes and rates */
@@ -543,6 +545,22 @@ enum { STR_MANUFACTURER = 1, STR_PRODUCT, STR_SERIALNUMBER, STR_VC, STR_VS };
 static const USBDescStrings uvc_strings = {
     [STR_MANUFACTURER] = "scribbler",
     [STR_PRODUCT] = "scribbler camera",
+    [STR_SERIALNUMBER] = "SCRIBBLERCAM1",
+    [STR_VC] = "Video Control",
+    [STR_VS] = "Video Streaming",
+};
+
+/*
+ * identity=flashforge: the Creator 5's built-in camera (FlashForge's "x1226" module, a Sunplus
+ * design: its firmware updater falls back to the Sunplus mask ROM's 1bcf:0b12) is known to
+ * FlashForge's software by its v4l2 name alone: run.sh's camera update looks for a /dev/video*
+ * whose name is "Integrated Camera: Integrated C" (uvcvideo's product ": " function string, cut
+ * at 31 characters), firmwareExe for one beginning "Integrated Camera".  Product and function
+ * string are so; the id stays the emulator's own (the module's VID:PID was not found published).
+ */
+static const USBDescStrings uvc_strings_flashforge = {
+    [STR_MANUFACTURER] = "scribbler",
+    [STR_PRODUCT] = "Integrated Camera",
     [STR_SERIALNUMBER] = "SCRIBBLERCAM1",
     [STR_VC] = "Video Control",
     [STR_VS] = "Video Streaming",
@@ -955,7 +973,7 @@ static void uvc_make_desc(UvcState *s)
     s->dev_high.confs = &s->conf_high;
     s->desc = (USBDesc) { .id = { .idVendor = 0x1d6b, .idProduct = 0x0102, .bcdDevice = 0x0100,
                                   .iManufacturer = STR_MANUFACTURER, .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIALNUMBER },
-                          .full = &s->dev_full, .high = &s->dev_high, .str = s->creality ? uvc_strings_creality : uvc_strings };
+                          .full = &s->dev_full, .high = &s->dev_high, .str = s->creality ? uvc_strings_creality : s->flashforge ? uvc_strings_flashforge : uvc_strings };
 }
 
 static void uvc_realize(USBDevice *dev, Error **errp)
@@ -964,11 +982,13 @@ static void uvc_realize(USBDevice *dev, Error **errp)
     char err[128];
     bool iso;
 
-    if (s->identity && strcmp(s->identity, "generic") && strcmp(s->identity, "creality")) {
-        error_setg(errp, "identity: generic or creality, not \"%s\"", s->identity);
+    if (s->identity && strcmp(s->identity, "generic") && strcmp(s->identity, "creality") &&
+        strcmp(s->identity, "flashforge")) {
+        error_setg(errp, "identity: generic, creality or flashforge, not \"%s\"", s->identity);
         return;
     }
     s->creality = s->identity && !strcmp(s->identity, "creality");
+    s->flashforge = s->identity && !strcmp(s->identity, "flashforge");
     if (s->transfer && strcmp(s->transfer, "bulk") && strcmp(s->transfer, "iso")) {
         error_setg(errp, "transfer: bulk or iso, not \"%s\"", s->transfer);
         return;
