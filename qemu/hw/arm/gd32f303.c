@@ -1348,15 +1348,36 @@ void gd32_usart_e230_write(GD32State *s, unsigned reg, uint32_t val)
 
 /*
  * The E230's TIMER2 as Creality's Klipper uses it (src/gd32/gd32e23x_timer.c): a 16-bit
- * counter at half the CPU clock that the firmware reads as a free-running clock, with the
+ * counter (prescaler 1; its rate below) that the firmware reads as a free-running clock, with the
  * "reload" register as the moment of the next interrupt.  So it is modelled: the count runs
  * round its 16 bits, and reaching the reload value raises the update flag.  (By the data
  * sheet the count would start again at 0 there; the firmware's arithmetic, and printers
  * that keep time, say it does not.)
+ *
+ * Its rate, as real printers show it rather than as the data sheet has it.  Creality's firmware
+ * (every bed0 build 2023-2026) runs the chip at 72 MHz (HXTAL x 9, AHB and both APBs /1: its
+ * USART divisor 313 is 72 MHz / 230400), writes PSC 1 followed by UPG, and says CLOCK_FREQ
+ * 72 MHz.  By the GD32E23x manual (timer clock = AHB when the APB prescaler is 1; PSC taken at
+ * UPG) that counts at 36 MHz, and so did this model - but a real K1 on Creality's firmware
+ * measures its bed chip at 71.83 MHz (klippy's stats: leveling_mcu freq=71831899
+ * adj=71834051, steady for minutes).  Kalico's build for the same chip (PSC 0, channel 0's
+ * compare as the next interrupt) does count at 72 MHz on a real K1: Kalico warns "configured
+ * for 72Mhz but running at ..." at ready beyond 1 %, and a real K1's log has no such warning.
+ * The two firmwares' clock set-up and every RCU access are the same instruction for
+ * instruction; no register or bit of the manual explains both.  So, as measured: used
+ * Creality's way (no channel-0 interrupt: the update interrupt, CAR as the next moment, the
+ * count running past CAR - itself not the manual's), the E230's count runs at twice PSC_CLK.
+ * (Before 2026-12-04 it ran at 36 MHz here; Creality's probe module, which times the gauges'
+ * record by the bed chip's ticks, then saw its readings at half their real spacing.)
  */
+static unsigned t2_mul(GD32State *s)
+{
+    return s->family == GD32_E230 && !(s->t2_inten & 2) ? 2 : 1;
+}
+
 static uint64_t t2_ticks(GD32State *s)
 {
-    return gd32_cycles(s) / (s->t2_psc + 1);
+    return gd32_cycles(s) * t2_mul(s) / (s->t2_psc + 1);
 }
 
 static uint16_t t2_count(GD32State *s)
@@ -1388,7 +1409,7 @@ static void t2_update(GD32State *s)
     s->t2_up_at = ticks + (left ? left : 0x10000);
     s->t2_cc_at = ticks + (left_cc ? left_cc : 0x10000);
     at = (s->t2_inten & 2 ? MIN(s->t2_up_at, s->t2_cc_at) : s->t2_up_at) * (s->t2_psc + 1);
-    timer_mod(s->t2_timer, muldiv64_round_up(at, NANOSECONDS_PER_SECOND, s->hz));
+    timer_mod(s->t2_timer, muldiv64_round_up(at, NANOSECONDS_PER_SECOND, (uint64_t)s->hz * t2_mul(s)));
 }
 
 static void t2_expired(void *opaque)
@@ -1433,10 +1454,11 @@ static void t2_write(GD32State *s, unsigned reg, uint32_t val)
     case 0x0c: s->t2_inten = val; break;
     case 0x10: s->t2_intf &= val; break;        /* a flag is cleared by writing 0 to it */
     case 0x24: s->t2_cnt = val; break;
-    case 0x28: s->t2_psc = val & 0xffff; t2_sync(s); break;
+    case 0x28: s->t2_psc = val & 0xffff; break;
     case 0x2c: s->t2_car = val & 0xffff; break;
     case 0x34: s->t2_ch0cv = val & 0xffff; break;
     }
+    s->t2_since = t2_ticks(s);      /* the count is t2_cnt now, in ticks of the (perhaps new) rate */
     t2_update(s);
 }
 
