@@ -48,6 +48,10 @@ fi
 if ! grep -q "'scribbler_rtl8821cu.c'" hw/misc/meson.build; then
     echo "system_ss.add(when: ['CONFIG_USB', 'CONFIG_SCRIBBLER_WIFI_AP'], if_true: files('scribbler_rtl8821cu.c'))" >> hw/misc/meson.build
 fi
+# ... and before the EXPERIMENTAL composite USB device (camera + card reader, scribbler_composite.c)
+if ! grep -q "'scribbler_composite.c'" hw/misc/meson.build; then
+    echo "system_ss.add(when: ['CONFIG_USB', 'CONFIG_USB_STORAGE_CORE'], if_true: files('scribbler_composite.c'))" >> hw/misc/meson.build
+fi
 # our own files: linked, so that edits in this repository are what gets built
 "$HERE/tools/link-qemu-tree.sh" "$WORK/qemu" "$HERE"
 
