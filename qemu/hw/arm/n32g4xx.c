@@ -81,6 +81,7 @@
 #define TIM2            0x00000         /* TIM2 to TIM7 (N32G455), a page each */
 #define IWDG            0x03000
 #define SPI2            0x03800
+#define SPI3            0x03c00
 #define USART2          0x04400
 #define USART3          0x04800
 #define BKP             0x06c00
@@ -137,6 +138,14 @@ typedef struct N32Uart {
     qemu_irq irq;
 } N32Uart;
 
+/* SPI1 to SPI3 (the N32G455's; the eBoard's accelerometer is on SPI1): see "SPI" below */
+typedef struct N32Spi {
+    uint32_t reg[0x24 / 4];         /* CTRL1 ... I2SPREDIV as written (STS and DAT: below) */
+    uint16_t rx;                    /* the receive buffer */
+    bool rne, over;                 /* it holds a frame not read yet; a frame came while it did */
+    bool dat_read;                  /* DAT was read since STS was: reading STS now clears OVER */
+} N32Spi;
+
 struct N32 {
     GD32State *chip;
     bool g430;
@@ -155,6 +164,7 @@ struct N32 {
     qemu_irq dma_irq[8];
     N32Uart uart[2];                        /* USART2, USART3 */
     uint32_t adc[4][0x60 / 4];
+    N32Spi spi[3];                          /* SPI1, SPI2, SPI3 (N32G455) */
 };
 
 /* ---- the application, the boot stage ---- */
@@ -700,6 +710,106 @@ static void n32_uart_reset(N32Uart *u)
     n32_uart_irq(u);
 }
 
+/* ---- SPI ---- */
+
+/*
+ * SPI1 (0x40013000), SPI2 and SPI3 (0x40003800, 0x40003c00) of the N32G455, as a master
+ * (Nations' N32G45x user manual, chapter 21; laid out as an STM32F1's): CTRL1 at 0x00, CTRL2
+ * 0x04, STS 0x08, DAT 0x0c, CRCPOLY 0x10 (7 after a reset), the CRC results and the I2S
+ * registers above it.  A frame written to DAT while CTRL1 has the SPI on (SPIEN, bit 6) as
+ * master (MSEL, bit 2) is exchanged with the bus at once: the send buffer is always empty
+ * (STS bit 1, TE), the bus never busy (bit 7), and what came back waits in the receive buffer
+ * (bit 0, RNE) until DAT is read.  A frame that comes while RNE is still set is lost and sets
+ * OVER (bit 6), which reading DAT and then STS clears.  A 16-bit frame (CTRL1 DATFF, bit 11)
+ * is two bytes on the bus, the high one first.  Not modelled: least significant bit first
+ * (LSBFF), the CRC, interrupts and DMA requests, slave mode; the control registers are kept.
+ * What is on a bus is the board's (spi_bus_byte, buses 1 to 3); nothing there answers 0xff.
+ */
+#define SPI_CTRL1   (0x00 / 4)
+#define SPI_STS     0x08
+#define SPI_DAT     0x0c
+#define SPI_ON      (1 << 6 | 1 << 2)       /* SPIEN, MSEL */
+#define SPI_16BIT   (1 << 11)               /* DATFF */
+
+static int n32_spi_index(N32 *n, unsigned page)
+{
+    if (n->g430) {
+        return -1;                          /* (the N32G430's are not modelled: the levelBoard has nothing on one) */
+    }
+    switch (page) {
+    case SPI1: return 0;
+    case SPI2: return 1;
+    case SPI3: return 2;
+    }
+    return -1;
+}
+
+static uint8_t n32_spi_byte(N32 *n, int i, uint8_t out)
+{
+    GD32State *s = n->chip;
+
+    return s->spi_bus_byte ? s->spi_bus_byte(s->board, i + 1, out) : 0xff;
+}
+
+static uint32_t n32_spi_read(N32 *n, int i, unsigned reg)
+{
+    N32Spi *p = &n->spi[i];
+    uint32_t v;
+
+    switch (reg) {
+    case SPI_STS:
+        v = 2 | p->rne | p->over << 6;
+        if (p->dat_read) {
+            p->over = false;
+        }
+        p->dat_read = false;
+        return v;
+    case SPI_DAT:
+        p->rne = false;
+        p->dat_read = true;
+        return p->rx;
+    }
+    return reg < sizeof(p->reg) ? p->reg[reg / 4] : 0;
+}
+
+static void n32_spi_write(N32 *n, int i, unsigned reg, uint32_t val)
+{
+    N32Spi *p = &n->spi[i];
+    uint16_t in;
+
+    switch (reg) {
+    case SPI_STS:                           /* (CRCERR is cleared by writing 0: no CRC here) */
+        return;
+    case SPI_DAT:
+        if ((p->reg[SPI_CTRL1] & SPI_ON) != SPI_ON) {
+            return;
+        }
+        if (p->reg[SPI_CTRL1] & SPI_16BIT) {
+            in = n32_spi_byte(n, i, val >> 8) << 8;
+            in |= n32_spi_byte(n, i, val);
+        } else {
+            in = n32_spi_byte(n, i, val);
+        }
+        if (p->rne) {
+            p->over = true;
+        } else {
+            p->rx = in;
+            p->rne = true;
+        }
+        return;
+    }
+    if (reg < sizeof(p->reg)) {
+        p->reg[reg / 4] = val & 0xffff;
+    }
+}
+
+static void n32_spi_reset(N32Spi *p)
+{
+    memset(p, 0, sizeof(*p));
+    p->reg[0x10 / 4] = 7;                   /* CRCPOLY */
+    p->reg[0x20 / 4] = 2;                   /* I2SPREDIV */
+}
+
 /* ---- the N32G455's converters ---- */
 
 #define ADC_STS     (0x00 / 4)
@@ -821,6 +931,9 @@ static uint64_t n32_read(void *opaque, hwaddr addr, unsigned size)
     if ((i = n32_adc_index(n, page)) >= 0) {
         return n32_adc_read(n, i, reg);
     }
+    if ((i = n32_spi_index(n, page)) >= 0) {
+        return n32_spi_read(n, i, reg);
+    }
     switch (page) {
     case USART1:
         return gd32_usart_f303_read(s, reg);
@@ -873,6 +986,10 @@ static void n32_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     }
     if ((i = n32_adc_index(n, page)) >= 0) {
         n32_adc_write(n, i, reg, val);
+        return;
+    }
+    if ((i = n32_spi_index(n, page)) >= 0) {
+        n32_spi_write(n, i, reg, val);
         return;
     }
     switch (page) {
@@ -929,6 +1046,9 @@ void n32_reset(GD32State *s)
     memset(n->adc, 0, sizeof(n->adc));
     n32_uart_reset(&n->uart[0]);
     n32_uart_reset(&n->uart[1]);
+    for (i = 0; i < 3; i++) {
+        n32_spi_reset(&n->spi[i]);
+    }
     /* (the backup domain, bkp_dr1, is not reset: it outlasts everything but a loss of power) */
     n->resident = n->stage && (n->g430 || n->bkp_dr1 != RESET_FLAG);
     timer_del(n->banner_timer);

@@ -283,6 +283,90 @@ def misc_g455():
     ]}
 
 
+def spi_g455():
+    """SPI1 (and the LIS2DW12 the eBoard has on it, PA4 its select line)."""
+    SPI1, SPI2, GPIOA = 0x40013000, 0x40003800, 0x40010800
+    CTRL1, CTRL2, STS, DAT, CRCPOLY = 0x00, 0x04, 0x08, 0x0c, 0x10
+    RNE, TE, OVER = 1, 1 << 1, 1 << 6
+    # master, software select, mode 3, pclk/8 (what Klipper's spi_setup() writes for a 4 MHz LIS2DW on 36/72 MHz)
+    MASTER = 1 << 9 | 1 << 8 | 1 << 6 | 2 << 3 | 1 << 2 | 3
+    DATFF = 1 << 11
+    UM = "Nations N32G45x user manual V3.1.0, 21.5 (SPI registers) pp582-587"
+    LIS = "ST LIS2DW12 datasheet DS11811 Rev 9"
+    desc = dict(G455_DESC, accels=[{"type": "lis2dw", "cs": "0:PA4", "bus": 1, "map": [1, 2, 3]}])
+    # PA4 a push-pull output (CRL bits 19-16 = 3), high (BSRR), then low (BRR): the chip selected
+    select = [["w", 4, GPIOA + 0x00, 0x44434444], ["w", 4, GPIOA + 0x10, 1 << 4], ["w", 4, GPIOA + 0x14, 1 << 4]]
+    deselect = [["w", 4, GPIOA + 0x10, 1 << 4]]
+
+    def xfer(out, back=None):
+        return [["w", 1, SPI1 + DAT, out], ["r", 4, SPI1 + STS, RNE | TE, RNE | TE], ["r", 4, SPI1 + DAT, back]]
+
+    def read_regs(addr, n):
+        return [["w", 1, SPI1 + DAT, 0x80 | addr], ["r", 4, SPI1 + DAT, None]] + \
+               [st for _ in range(n) for st in ([["w", 1, SPI1 + DAT, 0], ["r", 4, SPI1 + DAT, None]])]
+
+    def write_reg(addr, value):
+        return select[1:] + [["w", 1, SPI1 + DAT, addr], ["r", 4, SPI1 + DAT, None],
+                             ["w", 1, SPI1 + DAT, value], ["r", 4, SPI1 + DAT, None]] + deselect
+
+    on = [["w", 4, SPI1 + CTRL1, MASTER]]
+    return {"suite": "N32G455 SPI1 and the eBoard's LIS2DW12 on it", "desc": desc, "cases": [
+        {"id": "spi-reset-values",
+         "about": "after a reset: STS 0x0002 (TE: the send buffer is empty), CTRL1 and CTRL2 0, CRCPOLY 7; SPI2 the same",
+         "source": UM + " (reset values of SPI_CTRL1, SPI_CTRL2, SPI_STS, SPI_CRCPOLY)",
+         "steps": [["r", 4, SPI1 + STS, TE], ["r", 4, SPI1 + CTRL1, 0], ["r", 4, SPI1 + CTRL2, 0], ["r", 4, SPI1 + CRCPOLY, 7],
+                   ["r", 4, SPI2 + STS, TE], ["r", 4, SPI2 + CRCPOLY, 7]]},
+        {"id": "spi-control-kept",
+         "about": "CTRL1 and CTRL2 read back as written (16 bits)",
+         "source": UM + " (SPI_CTRL1, SPI_CTRL2: read/write)",
+         "steps": [["w", 4, SPI1 + CTRL1, MASTER], ["r", 4, SPI1 + CTRL1, MASTER], ["w", 4, SPI1 + CTRL2, 0x04],
+                   ["r", 4, SPI1 + CTRL2, 0x04]]},
+        {"id": "spi-off-sends-nothing",
+         "about": "with SPIEN (CTRL1 bit 6) clear a frame written to DAT goes nowhere: RNE stays clear",
+         "source": UM + " (SPIEN; full-duplex master procedure 21.3.5)",
+         "steps": [["w", 4, SPI1 + CTRL1, MASTER & ~(1 << 6)], ["w", 1, SPI1 + DAT, 0x8f], ["r", 4, SPI1 + STS, TE]]},
+        {"id": "spi-nothing-selected",
+         "about": "a master's frame with no device selected: RNE set, TE set, never BUSY; DAT reads 0xff (nothing drives "
+                  "MISO: observed, our design) and the read clears RNE",
+         "source": UM + " (RNE set on a received frame and cleared by reading SPI_DAT); 0xff: observed",
+         "steps": on + [["w", 1, SPI1 + DAT, 0x8f], ["r", 4, SPI1 + STS, RNE | TE], ["r", 4, SPI1 + DAT, 0xff],
+                        ["r", 4, SPI1 + STS, TE]]},
+        {"id": "spi-overrun",
+         "about": "a second frame while RNE is set is lost and sets OVER; DAT keeps the first; reading DAT then STS "
+                  "clears OVER",
+         "source": "Nations N32G45x user manual V3.1.0, 21.3.7 Error flag (overflow) p568",
+         "steps": on + select + [["w", 1, SPI1 + DAT, 0x8f], ["w", 1, SPI1 + DAT, 0x00],
+                                 ["r", 4, SPI1 + STS, RNE | TE | OVER], ["r", 4, SPI1 + DAT, 0x00],
+                                 ["r", 4, SPI1 + STS, TE | OVER], ["r", 4, SPI1 + STS, TE]] + deselect},
+        {"id": "lis2dw-who-am-i",
+         "about": "PA4 low selects the LIS2DW12 on SPI1: read WHO_AM_I (0x8f, then a byte) answers 0x44; with PA4 high "
+                  "the same frames answer 0xff",
+         "source": LIS + ", WHO_AM_I (0Fh) p35, SPI read 6.2.1; the select line and bus: OpenCreator's printer.vibration.cfg "
+                   "(cs_pin eboard:PA4, spi_bus spi1) and Nations' N32G455 datasheet Table 3-1 p36 (PA4-PA7 SPI1)",
+         "steps": on + select + xfer(0x8f, 0x00) + xfer(0x00, 0x44) + deselect + xfer(0x8f, 0xff) + xfer(0x00, 0xff)},
+        {"id": "lis2dw-16-bit-frame",
+         "about": "a 16-bit frame (DATFF) is two bytes, the high one first: 0x8f00 answers 0x0044",
+         "source": UM + " (DATFF; SPI_DAT 16 bits); " + LIS + " WHO_AM_I",
+         "steps": [["w", 4, SPI1 + CTRL1, MASTER | DATFF]] + select +
+                  [["w", 2, SPI1 + DAT, 0x8f00], ["r", 4, SPI1 + DAT, 0x0044]] + deselect},
+        {"id": "lis2dw-fifo-rolls-back",
+         "about": "1600 a second (CTRL1 0x94) into the queue (FIFO_CTRL 0xc0, continuous): after 50 ms it holds 32 and "
+                  "has lost some (FIFO_SAMPLES 0x60); a read of 12 bytes from 0x28 goes back to 0x28 after 0x2d and so "
+                  "takes two measurements (30 left, the lost bit cleared); z's high byte is 1 g at +-2 g (4098 counts "
+                  "of 14 bits: 0x40xx)",
+         "source": LIS + ", 5.3 FIFO p23 (the address rolls back from 0x2D to 0x28), FIFO_CTRL (2Eh), FIFO_SAMPLES (2Fh), "
+                   "CTRL1 (20h), 0.244 mg/LSB at +-2 g; Kalico's sensor_lis2dw.c reads 8 measurements in one 48-byte "
+                   "transfer (the use); noise of a count or two: observed",
+         "steps": on + select[:1] + write_reg(0x2e, 0xc0) + write_reg(0x20, 0x94) + [["step", 50000000]] +
+                  select[1:] + read_regs(0x2f, 1)[:2] + [["w", 1, SPI1 + DAT, 0], ["r", 4, SPI1 + DAT, 0x60]] + deselect +
+                  select[1:] + read_regs(0x28, 12) + deselect +
+                  select[1:] + [["w", 1, SPI1 + DAT, 0xaf], ["r", 4, SPI1 + DAT, None],
+                                ["w", 1, SPI1 + DAT, 0], ["r", 4, SPI1 + DAT, 0x1e]] + deselect +
+                  select[1:] + [["w", 1, SPI1 + DAT, 0xad], ["r", 4, SPI1 + DAT, None],
+                                ["w", 1, SPI1 + DAT, 0], ["r", 4, SPI1 + DAT, 0x40]] + deselect},
+    ]}
+
+
 # a stand-in application for the boot stage (vector table only: SP, reset handler); no processor runs in the tests
 APP455 = [[0x08010000, "00100020" + "01010108"]]
 APP430 = [[0x08004000, "00100020" + "01410008"]]
@@ -478,6 +562,7 @@ def tmc_frames():
 def main():
     files = {"n32g455-usart3-tmc.json": usart3_tmc(), "n32g455-dma-tim1.json": dma_g455(),
              "n32g455-timers.json": timers_g455(), "n32g455-adc.json": adc_g455(), "n32g455-misc.json": misc_g455(),
+             "n32g455-spi.json": spi_g455(),
              "n32-boot-stage.json": boot_stage(), "n32g430.json": g430(), "gd32h737-creator5.json": h737(),
              "n32g455-adc-pins.json": adc_table(), "gd32h737-creator5-routes.json": h737_routes(),
              "tmc2209-frames.json": tmc_frames()}
