@@ -296,6 +296,10 @@ public:
         jobLabel->setOpenExternalLinks(true);      // (a printer with a web page of its own: a link to it)
         jobLabel->setTextFormat(Qt::RichText);
         statusBar()->addWidget(jobLabel);
+        // the tweaks that are on (less faithful than the printer, or speed-ups): shown while they are
+        tweakLabel = new QLabel;
+        tweakLabel->setTextFormat(Qt::RichText);
+        statusBar()->addPermanentWidget(tweakLabel);
         statusBar()->addPermanentWidget(tempLabel);
         statusBar()->addPermanentWidget(timeLabel);
         // the printer's speaker: its buzzer on this computer's sound card (sound.h)
@@ -1068,6 +1072,19 @@ private:
             sized = true;
         }
         solid->setFitted(s["settings"].toObject());     // a filament box or feed unit, drawn where it goes
+        {
+            QStringList on, tips;
+            for (const auto &v : s["tweaks_on"].toArray()) {
+                const QJsonObject t = v.toObject();
+                on << (t["value"].toString() == "on" ? t["label"].toString() : tr("%1 %2").arg(t["label"].toString(), t["value"].toString()));
+            }
+            for (const auto &v : s["first_start"].toObject()["written"].toArray())
+                tips << v.toString();
+            tweakLabel->setText(on.isEmpty() ? QString() : tr("Tweaks on: <b>%1</b>").arg(on.join(" · ").toHtmlEscaped()));
+            tweakLabel->setToolTip(on.isEmpty() ? QString()
+                                   : tr("Less faithful than the printer, or faster (the Tweaks tab changes them).") + (tips.isEmpty() ? QString() : "\n" + tips.join("\n")));
+            tweakLabel->setVisible(!on.isEmpty());
+        }
 
         // the network: where the printer's own servers are on this computer
         QString net = s["settings"].toObject()["network"].toString("none");
@@ -1329,7 +1346,7 @@ private:
     TempGraph *graph;
     QMenu *hands, *network, *job;
     QAction *jobNote;
-    QLabel *jobLabel;
+    QLabel *jobLabel, *tweakLabel;
     QString lastGcode;
     QLineEdit *gcodeLine = nullptr;
     QLabel *gcodeAnswer = nullptr;
@@ -1473,6 +1490,14 @@ public:
         developerNote->hide();
         l->addWidget(developerNote);
         connect(developer, &QCheckBox::clicked, this, [this](bool on) { wantDeveloper = on; });
+        // a tweak, less faithful than the printer (off unless chosen, every time): the first-start pages and the
+        // calibration written as done (`create`'s skip_setup=on; the Tweaks tab has it afterwards)
+        skipSetup = new QCheckBox(tr("Skip the first-start pages and calibration (a tweak: less faithful)"));
+        l->addWidget(skipSetup);
+        skipSetupNote = new QLabel;
+        skipSetupNote->setWordWrap(true);
+        skipSetupNote->setIndent(22);
+        l->addWidget(skipSetupNote);
         log = new QPlainTextEdit;
         log->setReadOnly(true);
         log->setMaximumBlockCount(500);
@@ -1566,6 +1591,8 @@ public:
         } else if (what == "developer") {
             wantDeveloper = arg == "on";
             pick(models->currentRow());
+        } else if (what == "skip_setup") {
+            skipSetup->setChecked(arg == "on" && skipSetup->isEnabled());
         } else if (what == "make") {
             go();
         } else {
@@ -1713,6 +1740,21 @@ private:
         developerNote->setText(devNote);
         developerNote->setEnabled(devCan);
         developerNote->setVisible(!devNote.isEmpty());
+        // the first-start pages and calibration skipped: where it has been worked out, for a new printer from the firmware
+        const QJsonObject skip = m["skip_setup"].toObject();
+        const bool skipCan = can && skip["can"].toBool() && fresh;
+        if (!skipCan)
+            skipSetup->setChecked(false);
+        skipSetup->setEnabled(skipCan);
+        skipSetup->setToolTip(tr("The printer starts at its home screen, ready: what its first-start pages and device calibration leave in its storage is written "
+                                 "there now, the calibration results as that calibration measures this simulated printer. Less faithful than the printer; "
+                                 "shown in its window while on, and in the Tweaks tab, where it can be switched off again while the printer is off."));
+        skipSetupNote->setText(!can ? QString()
+                               : !skip["can"].toBool() ? skip["why"].toString()
+                               : !fresh ? tr("For a new printer from the firmware only.")
+                               : tr("Skips %1.").arg(skip["skips"].toString()));
+        skipSetupNote->setEnabled(skipCan);
+        skipSetupNote->setVisible(!skipSetupNote->text().isEmpty());
     }
 
     static void line(const char *text, void *user)
@@ -1747,6 +1789,9 @@ private:
             QSettings().setValue("preferences/new-printer-developer", developer->isChecked());     // (the next new printer's)
         }
         developer->setEnabled(false);
+        if (skipSetup->isEnabled() && skipSetup->isChecked())
+            chosen["skip_setup"] = "on";
+        skipSetup->setEnabled(false);
         const QByteArray o = QJsonDocument(chosen).toJson(QJsonDocument::Compact);
         make->setEnabled(false);
         models->setEnabled(false);
@@ -1836,8 +1881,8 @@ private:
     QProgressBar *bar;
     QDialogButtonBox *buttons;
     QPushButton *make;
-    QCheckBox *untested, *developer;
-    QLabel *developerNote;
+    QCheckBox *untested, *developer, *skipSetup;
+    QLabel *developerNote, *skipSetupNote;
     bool wantDeveloper = false;     // as chosen (a model that cannot have it shows it off)
     PresetDials *dials;
     QString dialsModel;
