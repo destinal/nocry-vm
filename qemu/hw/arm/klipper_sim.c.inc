@@ -1673,8 +1673,6 @@ static void ks_adxl_status(KSim *k, KsObj *o)
     KS_SEND(k, KR_ADXL_STATUS, o->oid, (uint32_t)k->now, (uint32_t)ks_us(k, 20), o->u.adxl.sequence, o->u.adxl.data_count, in[1] & 0x7f, o->u.adxl.limit_count);
 }
 
-static bool ks_cmd_lacks(KSim *k, const char *name, int place);
-
 static void ks_query_adxl345(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
 {
     KsObj *o = ks_obj(k, a[0], KO_ADXL);
@@ -1718,10 +1716,6 @@ static void ks_query_adxl345(KSim *k, const int64_t *a, const uint8_t *data, int
     o->u.adxl.sequence = o->u.adxl.limit_count = 0;
     o->u.adxl.data_count = 0;
     o->u.adxl.on = false;
-    if (ks_cmd_lacks(k, "query_adxl345", 1)) {
-        ks_timer_set(k, &o->tm, k->now);        /* the newer form has no clock: at once */
-        return;
-    }
     if (!ks_too_close(k, ks_clock64(k, a[1]))) {
         return;
     }
@@ -2313,18 +2307,25 @@ static bool ks_cmd_bind(KsCmdSlot *slot, const char *format)
     slot->known = 1;
     snprintf(slot->name, sizeof(slot->name), "%.*s", (int)strcspn(format, " "), format);
     slot->nargs = ks_format_args(format, names, slot->type);
-    if (!c || slot->nargs != ks_list_count(c->args)) {
-        return false;
-    }
-    for (i = 0; i < slot->nargs; i++) {
-        slot->to[i] = ks_list_index(c->args, names[i]);
-        if (slot->to[i] < 0) {
-            return false;
+    /* (a command may stand in the table more than once, one form a line: Kalico's query_adxl345 has no clock) */
+    for (; c && c < ks_cmds + KS_NCMDS; c++) {
+        if (strcmp(c->name, slot->name) || slot->nargs != ks_list_count(c->args)) {
+            continue;
         }
+        for (i = 0; i < slot->nargs; i++) {
+            slot->to[i] = ks_list_index(c->args, names[i]);
+            if (slot->to[i] < 0) {
+                break;
+            }
+        }
+        if (i < slot->nargs) {
+            continue;
+        }
+        slot->fn = c->fn;
+        slot->flags = c->flags;
+        return true;
     }
-    slot->fn = c->fn;
-    slot->flags = c->flags;
-    return true;
+    return false;
 }
 
 static void ks_dict_leaf(void *ctx, int depth, char key[4][192], int index, const char *text, bool is_string)

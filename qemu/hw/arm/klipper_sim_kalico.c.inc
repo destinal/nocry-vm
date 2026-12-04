@@ -37,22 +37,10 @@
 
 #define KS_BULK_BYTES   48              /* a sensor_bulk_data's payload: whole samples, at most this */
 
-/* the dictionary's form of a command lacks the argument the engine has at `place` (Kalico's query_adxl345 has no clock) */
-static bool ks_cmd_lacks(KSim *k, const char *name, int place)
+/* the newer query_adxl345 (oid rest_ticks): no clock - it begins at once */
+static void ks_query_adxl345_now(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
 {
-    int i, n;
-
-    for (i = 0; i < KS_IDS; i++) {
-        if (k->cmd[i].known && !strcmp(k->cmd[i].name, name)) {
-            for (n = 0; n < k->cmd[i].nargs; n++) {
-                if (k->cmd[i].to[n] == place) {
-                    return false;
-                }
-            }
-            return true;
-        }
-    }
-    return false;
+    ks_query_adxl345(k, (const int64_t[]){ a[0], (uint32_t)k->now, a[1] }, data, dlen);
 }
 
 /* ---- the load cell probe ---- */
@@ -310,7 +298,8 @@ static void ks_hx711s_attach(KSim *k, const int64_t *a, const uint8_t *data, int
 }
 
 #define KS_KALICO_COMMANDS \
-    { "spi_set_sw_bus", "oid miso_pin mosi_pin sclk_pin mode rate", ks_spi_set_bus }, \
+    { "spi_set_sw_bus", "oid miso_pin mosi_pin sclk_pin mode pulse_ticks", ks_spi_set_bus }, \
+    { "query_adxl345", "oid rest_ticks", ks_query_adxl345_now }, \
     { "config_hx711s", "oid sensor_count gain_channel", ks_config_hx711s }, \
     { "add_hx711s", "oid index dout_pin sclk_pin", ks_add_hx711s }, \
     { "query_hx711s", "oid rest_ticks", ks_query_hx711s }, \
