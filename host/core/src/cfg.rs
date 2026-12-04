@@ -676,17 +676,6 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         d.insert("hotends".into(), Value::Array(more));
     }
     guesses.push("heaters: 60 W hotend, 300 W bed".into());
-    // a chamber as a heater of its own (the Creator 5: [heater_generic chamber_heater] sensor_pin PC1,
-    // a 3950 on the mainboard) - its thermistor feels the room, warmed a little by the bed
-    for (name, s) in cfg.iter() {
-        if !name.starts_with("heater_generic") || !name.contains("chamber") {
-            continue;
-        }
-        if let Some(adc) = p.adc(s.get("sensor_pin")) {
-            d.insert("chamber".into(), json!({"mcu": adc.0, "channel": adc.1}));
-        }
-        break;
-    }
     let mut thermistors = Vec::new();
     for (name, s) in cfg.iter() {
         if !name.starts_with("temperature_sensor") {
