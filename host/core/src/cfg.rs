@@ -444,7 +444,9 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                     found = Some(f);
                 }
             }
-            if found.is_none() {
+            // a board on CAN ([mcu NAME] with canbus_uuid: an attached toolhead board, attach.rs) is none of the printer's own chips
+            let on_can = cfg.get(&format!("mcu {name}")).is_some_and(|s| s.get("canbus_uuid").is_some());
+            if found.is_none() && !on_can {
                 // one build for all the printer's chips
                 found = hints.chip_firmware.as_ref().and_then(|pattern| matching(fw, pattern).pop());
             }
@@ -2038,6 +2040,12 @@ cut_pos_max:-10
         // chips the printer's attachments run: left out without a word
         hints.elsewhere = vec!["eboard".into(), "head".into()];
         let (d, guesses) = describe_with(&dir.join("printer.cfg"), Some(&fw), &hints).unwrap();
+        // one build for all the printer's chips (the SV08's): not for a board on CAN
+        let mut one_build = hints.clone();
+        one_build.chip_firmware = Some("main*.bin".into());
+        std::fs::write(dir.join("can.cfg"), "[mcu]\nserial: /dev/ttyS1\n[mcu head]\ncanbus_uuid: 0123456789ab\n[printer]\nkinematics: cartesian\n").unwrap();
+        let (d1, _) = describe_with(&dir.join("can.cfg"), Some(&fw), &one_build).unwrap();
+        assert_eq!(d1["absent"], json!(["head"]));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(d["absent"], json!(["eboard", "head"]));
         assert!(!guesses.iter().any(|g| g.contains(LEFT_OUT) || g.contains("eboard")));

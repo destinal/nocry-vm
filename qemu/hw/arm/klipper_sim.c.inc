@@ -67,6 +67,7 @@ typedef struct KsHw {
     int (*tmc_bus)(void *o, int bus, const uint8_t *msg, int len, uint8_t answer[8]);
     void (*pwm)(void *o, int pin, uint32_t cycle_ticks, uint32_t value, uint32_t value_max);   /* a timer's PWM on the pin */
     bool (*peek)(void *o, uint32_t addr, int size, uint32_t *value);   /* the chip's memory, as a program reads it */
+    int (*canbus_id)(void *o, uint8_t uuid[6]);                /* a chip on CAN: its canbus_uuid, and its node id (-1: none); NULL: not on CAN */
 } KsHw;
 
 typedef struct KsTimer KsTimer;
@@ -105,7 +106,7 @@ enum {
     KR_DEBUG_PRTOUCH, KR_WRITE_SWAP, KR_READ_SWAP, KR_DEAL_AVGS, KR_READ_PRES, KR_RUN_PRES, KR_RUN_STEP,
     KR_MANUAL_PRES, KR_MANUAL_STEPS,
     KR_BULK_DATA, KR_BULK_STATUS, KR_LCP_STATE,     /* the newer form of a sensor's stream; Kalico's load cell probe */
-    KR_CANBUS_STATUS,                               /* a chip on CAN (klipper_sim_can.c.inc) */
+    KR_CANBUS_STATUS, KR_CANBUS_ID,                 /* a chip on CAN (klipper_sim_can.c.inc) */
     KR_ACK_PRTOUCH, KR_PR3_PRES, KR_PR3_STEP, KR_PR3_STEP_CNT,     /* prtouch_v3 (klipper_sim_prtouch3.c.inc) */
     KR_DEBUG_RESULT,
     KR_C5_TMC, KR_TRIGGER_THRESHOLD, KR_PARAM_VALUE, KR_PEEL_DATA, KR_PA_VALUE,      /* klipper_sim_c5.c.inc */
@@ -147,6 +148,7 @@ static const struct { const char *name, *args; } ks_rsps[KR_N] = {
     [KR_BULK_STATUS] = { "sensor_bulk_status", "oid clock query_ticks next_sequence buffered possible_overflows" },
     [KR_LCP_STATE] = { "load_cell_probe_state", "oid is_homing_trigger trigger_ticks" },
     [KR_CANBUS_STATUS] = { "canbus_status", "rx_error tx_error tx_retries canbus_bus_state" },
+    [KR_CANBUS_ID] = { "canbus_id", "canbus_uuid* canbus_nodeid" },
     [KR_ACK_PRTOUCH] = { "ack_prtouch", "oid err expar0 expar1" },
     [KR_PR3_PRES] = { "resault_prtouch_pres", "oid tri_chxs buf_len ch idx len ticks* datas*" },
     [KR_PR3_STEP] = { "resault_prtouch_step", "oid buf_len idx len ticks* datas*" },
@@ -883,6 +885,15 @@ static void ks_get_clock(KSim *k, const int64_t *a, const uint8_t *data, int dle
 static void ks_get_canbus_status(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
 {
     KS_SEND(k, KR_CANBUS_STATUS, 0, 0, 0, 0);
+}
+
+/* a chip on CAN: its uuid and node id (the host checks them when it connects) */
+static void ks_get_canbus_id(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
+{
+    uint8_t uuid[6] = { 0 };
+    int node = k->hw.canbus_id ? k->hw.canbus_id(k->hw.opaque, uuid) : -1;
+
+    ks_send(k, KR_CANBUS_ID, (const int64_t[]){ 6, node < 0 ? 0 : node }, uuid, 6);
 }
 
 static void ks_get_config(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
@@ -2121,6 +2132,7 @@ static const struct KsCmd {
     { "get_clock", "", ks_get_clock, KS_IN_SHUTDOWN },
     { "get_config", "", ks_get_config, KS_IN_SHUTDOWN },
     { "get_canbus_status", "", ks_get_canbus_status, KS_IN_SHUTDOWN },
+    { "get_canbus_id", "", ks_get_canbus_id, KS_IN_SHUTDOWN },
     { "allocate_oids", "count", ks_allocate_oids },
     { "finalize_config", "crc", ks_finalize_config },
     { "clear_shutdown", "", ks_clear_shutdown, KS_IN_SHUTDOWN },

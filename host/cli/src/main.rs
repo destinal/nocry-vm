@@ -270,11 +270,13 @@ const USAGE: &str = "usage: scribbler <command>
   attach ID can-connector [bitrate=500000]
                                      the U1's CAN connector (its main chip's CAN, which the chip bridges to the printer's
                                      own can0) as a bus with the test peer, from the next start
-  attach ID klipper-toolhead [to=BUS] [name=NAME]
+  attach ID klipper-toolhead [to=BUS] [name=NAME] [kind=firmware|simulated]
                                      a Klipper toolhead board on a CAN bus (an adapter's or can-connector): an emulated
                                      STM32F103 running upstream Klipper built for CAN (tools/build-klipper-can.sh RATE
                                      builds it once), with a heater on PA1, a 100k thermistor on PA0 and a fan on PA8;
-                                     its canbus_uuid is in `attach ID`. From the next start
+                                     its canbus_uuid is in `attach ID`. kind=simulated: our model of its Klipper (as
+                                     chips=simulated) in place of the emulated chip, the program read for its dictionary
+                                     only. From the next start
   attach ID bltouch|crtouch|inductive|tap [on=PORT|CONTROL,SIGNAL|PIN] [x_offset=MM] [y_offset=MM] [z=MM]
             [spread=MM] [drift=MM_PER_C] [name=NAME] [replace|also]
                                      a bed probe on the tool head, beside the nozzle by x_offset/y_offset, wired to the

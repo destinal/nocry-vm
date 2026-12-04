@@ -116,6 +116,18 @@ static void sim_can_receive(SimChip *c, const BxCanFrame *f)
     kscan_frame(c->can, f->id, f->ext, f->rtr, f->data, MIN(f->len, 8));
 }
 
+/* for the engine's get_canbus_id: the uuid and the node id the host gave (-1: none) */
+static int sim_canbus_id(void *opaque, uint8_t uuid[6])
+{
+    SimChip *c = opaque;
+
+    if (!c->can) {
+        return -1;
+    }
+    memcpy(uuid, c->can->uuid, 6);
+    return c->can->node;
+}
+
 /* ---- the USB port of a chip on USB: the cable's socket ---- */
 
 static void sim_usb_cable(void *opaque, const uint8_t *msg, int len)
@@ -553,6 +565,9 @@ static void sim_chip_init(BoardState *s)
         c->as_firmware = true;
     }
     mine.opaque = c;
+    if (on_can) {
+        mine.canbus_id = sim_canbus_id;
+    }
     sim_c5_init(c, &mine);
     c->k = ksim_new(&mine, name, more ?: json, strlen(more ?: json), c->blob, c->blob_len,
                     sim_c5_move_count(c->mcu_name) ?: sim_move_count(c->mcu_name, c->version, name));
