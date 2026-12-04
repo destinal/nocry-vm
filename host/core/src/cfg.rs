@@ -409,9 +409,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         m.insert("serial".into(), json!(cfg.get(&section).and_then(|s| s.get("serial"))));
         if let Some(fw) = fw {
             // a chip the model names with its firmware file and what it is
-            eprintln!("DEBUG: chip name={name}, hints.chips has {} entries, fw={:?}", hints.chips.len(), fw);
             let named = hints.chips.iter().find(|(pattern, _)| wildcard(pattern, name)).map(|(_, v)| v).filter(|(file, _, _)| fw.join(file).is_file());
-            eprintln!("DEBUG: named={named:?}");
             if let Some((file, family, board)) = named {
                 m.insert("family".into(), json!(family));
                 m.insert("firmware".into(), json!(file));
@@ -1807,7 +1805,7 @@ cut_pos_max:-10
         std::fs::write(dir.join("printer.cfg"), "[mcu]\nserial: /dev/ttyS1\n[mcu eboard]\nserial: /dev/ttyS4\n[mcu rpi]\nserial: /tmp/klipper_host_mcu\n\
             [mcu head]\ncanbus_uuid: 0123456789ab\n[printer]\nkinematics: cartesian\n").unwrap();
         let mut hints = Hints::default();
-        hints.chips.insert("mcu".into(), ("main.bin".into(), "gd32f303".into()));
+        hints.chips.insert("mcu".into(), ("main.bin".into(), "gd32f303".into(), None));
         let (d, guesses) = describe_with(&dir.join("printer.cfg"), Some(&fw), &hints).unwrap();
         assert_eq!(d["absent"], json!(["eboard", "head"]));
         let said: Vec<&String> = guesses.iter().filter(|g| g.contains(LEFT_OUT)).collect();
