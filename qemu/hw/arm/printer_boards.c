@@ -749,6 +749,57 @@ static int kw_want_pct(int64_t left, int64_t span, int max_pct)
 }
 
 /*
+ * The stall watch's judgement (stall_pct()): which other chip's emulator has stopped, if any.
+ * A chip shows that it runs in two ways: its beat thread writes the host's time every
+ * millisecond (beat_rt, stall_beat()), and its processor's millisecond tick does (run_rt,
+ * lag_tick()) - either will do.  Silent for STALL_NS is a stall - unless the host is just then
+ * slow to run every emulator: each beat thread tells how late the host has lately woken it
+ * (late_us, a peak that decays: stall_beat()), and the least of those of the chips other than
+ * the silent one is what the host does to all of them; a silence counts only beyond that.
+ *   Until 2026-12-04 any 8 ms without a beat was a stall, answered with the most (20) until
+ * the chip had caught up: at a host load of 23-27 every emulator of every printer missed its
+ * beats for 25-41 ms now and then, each a "stall", and the printers sat at 20 with nothing
+ * stuck.  The beat said whether the host woke a sleeping thread in time, not whether the chip
+ * ran.  A chip stopped while the others run (swapped out, stopped) is still caught at
+ * STALL_NS; on a loaded host at STALL_NS past what the others are put off by.  What a busy
+ * host makes the chips fall behind is lag's to answer (lag_tick()), and a deadline's
+ * (kw_want_pct()), each in proportion.  A chip silent for STALL_GONE_NS is taken to be gone
+ * (switched off).  Returns the chip, its silence and the host's allowance (ns), or -1.
+ */
+#define STALL_NS        8000000
+#define STALL_GONE_NS   2000000000
+#define STALL_CATCH_NS  1000000000
+#define STALL_LATE_NS   2000000000.0    /* the beat's lateness as a peak that decays to 1/e in this */
+
+static int stall_silent(int n, int self, int64_t now, const int64_t *beat_rt, const int64_t *run_rt,
+                        const int32_t *late_us, int64_t *silence, int64_t *allowed)
+{
+    int64_t worst = 0;
+    int i, j, silent = -1;
+
+    for (i = 0; i < n; i++) {
+        int64_t quiet = now - MAX(beat_rt[i], run_rt[i]), host = INT64_MAX;
+
+        if (i == self || !beat_rt[i] || quiet <= STALL_NS || quiet >= STALL_GONE_NS) {
+            continue;
+        }
+        for (j = 0; j < n; j++) {
+            if (j != i && beat_rt[j] && now - MAX(beat_rt[j], run_rt[j]) < STALL_GONE_NS) {
+                host = MIN(host, (int64_t)late_us[j] * 1000);
+            }
+        }
+        host = host == INT64_MAX ? 0 : host;
+        if (quiet - host > STALL_NS && quiet - host > worst) {
+            worst = quiet - host;
+            silent = i;
+            *silence = quiet;
+            *allowed = STALL_NS + host;
+        }
+    }
+    return silent;
+}
+
+/*
  * Strain gauges under a bed (the K1 family: four, one at each corner): a stiff plate on
  * supports at the corners of a rectangle, each carrying by the lever rule - its share of a
  * load at (px, py) is the product of how near the load is to it along X and along Y.  The
@@ -1912,6 +1963,46 @@ int main(void)
     }
     {
         /*
+         * The stall watch's judgement, seen from chip 0 of four, at the host's time 10 s: chip 2
+         * silent, on a quiet host and on one that is putting every emulator off.
+         */
+        const int64_t T = 10000000000;
+        int64_t beat[4] = { T, T - 500000, T - 12000000, T - 300000 }, run[4] = { T, T - 200000, T - 12000000, T - 900000 };
+        int32_t late[4] = { 150, 200, 180, 90 };
+        int64_t silence = 0, allowed = 0;
+
+        CHECK(stall_silent(4, 0, T, beat, run, late, &silence, &allowed) == 2 && silence == 12000000 && allowed < 8200000,
+              "stall: one chip silent 12 ms while the others beat on time: stalled (allowed %.1f ms)", allowed / 1e6);
+        run[2] = T - 400000;
+        CHECK(stall_silent(4, 0, T, beat, run, late, &silence, &allowed) == -1,
+              "stall: its beat thread late but its processor going on: not stalled");
+        run[2] = T - 12000000;
+        late[0] = 35000; late[1] = 41000; late[3] = 30000;
+        CHECK(stall_silent(4, 0, T, beat, run, late, &silence, &allowed) == -1,
+              "stall: silent 12 ms while the host puts every emulator off by 30-41 ms: not a stall");
+        beat[2] = run[2] = T - 30000000;
+        CHECK(stall_silent(4, 0, T, beat, run, late, &silence, &allowed) == -1, "stall: ... nor 30 ms");
+        beat[2] = run[2] = T - 45000000;
+        CHECK(stall_silent(4, 0, T, beat, run, late, &silence, &allowed) == 2 && allowed == 38000000,
+              "stall: ... 45 ms is: past 8 + the least the others were put off by (%.1f ms)", allowed / 1e6);
+        late[3] = 400;
+        beat[2] = run[2] = T - 12000000;
+        CHECK(stall_silent(4, 0, T, beat, run, late, &silence, &allowed) == 2,
+              "stall: one other chip on time: the lateness is not the host's for all - 12 ms is a stall");
+        late[3] = 30000;
+        beat[3] = run[3] = T - 3000000000;
+        late[3] = 50;
+        CHECK(stall_silent(4, 0, T, beat, run, late, &silence, &allowed) == -1,
+              "stall: a chip gone (3 s) neither stalls nor counts for the host's lateness");
+        late[0] = 150;
+        late[2] = 200000;               /* chip 2 was stopped 200 ms a moment ago: its own beat came that late */
+        beat[2] = run[2] = T;
+        beat[1] = run[1] = T - 12000000;
+        CHECK(stall_silent(4, 0, T, beat, run, late, &silence, &allowed) == 1,
+              "stall: a chip just back from a stop of its own does not excuse another's silence (%.1f ms allowed)", allowed / 1e6);
+    }
+    {
+        /*
          * Four gauges under a 220 mm bed, at its corners 15 mm in (the K1C on its CFS-C
          * line), read as its bed chip's firmware reads them (bed0_110_G21): per gauge, clock
          * low and look at the data line; low: 24 rising edges, each bit taken after the
@@ -2927,6 +3018,10 @@ typedef struct World {
        whether it holds (a head on the carriage stays there; the tool head's emulator works both out) */
     double lock_at;
     int32_t lock_holds;
+    /* the stall watch's signs (stall_silent()): when each chip's processor last went on (lag_tick(), the host's time),
+       and how late the host has lately woken each one's beat thread (stall_beat(): a decaying peak, us) */
+    int64_t run_rt[NMCU];
+    int32_t beat_late_us[NMCU];
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -3054,7 +3149,8 @@ struct BoardState {
     int64_t kw_top_rt;                  /* ... since when (host's time) */
     int stall_chip;                     /* the chip found silent in this episode; -1 none */
     int64_t stall_rt;                   /* ... since when */
-    int64_t stall_back_rt;              /* ... when it ran again (its first beat after); 0: still silent */
+    int64_t stall_back_rt;              /* ... when it ran again (its first sign after); 0: still silent */
+    int64_t stall_allowed;              /* ... the silence it was allowed then: STALL_NS and what the host put the others off by */
     uint32_t stall_seq;                 /* ... its lag_seq then: a later report tells whether it has caught up */
     int64_t kw_rt, kw_since, kw_least;  /* when it was last reckoned (host's time); the episode's start; least time left, ns */
     bool kw_armed;                      /* a deadline is open: said in ScribblerClock.armed, for the board's emulator */
@@ -5051,6 +5147,7 @@ static void lag_tick(void *opaque)
 
     w->lag_us[s->chip] = MAX(lag, 0);
     w->lag_seq[s->chip]++;
+    qatomic_set(&w->run_rt[s->chip], get_clock_realtime());
     probe_descent_rest(s, now);
     ap_descent_rest(s, now);
     mains_lines(s);
@@ -5226,7 +5323,9 @@ static int lsm_arm_pct(BoardState *s, int64_t now, int max_pct)
  * silent for STALL_NS asks for the most at once, until it beats again and has caught up -
  * its own lag report, made after it ran again, within LAG_FREE_US (at most STALL_CATCH_NS) -
  * and then lets go as lag does (kw_tick(): 2 % a millisecond, no hold).  Only while Klipper
- * runs; a chip silent for 2 s is taken to be gone (switched off), not stalled.
+ * runs; a chip silent for 2 s is taken to be gone (switched off), not stalled.  Since
+ * 2026-12-04 a chip's processor going on counts as a sign too, and a silence only past what
+ * the host is putting every emulator off by just then (stall_silent()).
  * SCRIBBLER_STALL_WATCH=0 switches it off; =2 has it watch without Klipper too (`scribbler timing`,
  * whose chips run a program of ours: what the watch makes of this computer's waits).
  *   The request is not held for 2 s as a deadline's is.  It was until 2026-12-01: on a host
@@ -5237,20 +5336,26 @@ static int lsm_arm_pct(BoardState *s, int64_t now, int max_pct)
  * it is silent and until it has caught up; a wait of a few milliseconds costs a few tens of
  * milliseconds slowed, not two seconds.
  */
-#define STALL_NS        (8 * SCALE_MS)
-#define STALL_GONE_NS   (2 * NANOSECONDS_PER_SECOND)
-#define STALL_CATCH_NS  (NANOSECONDS_PER_SECOND)
-
 static void *stall_beat(void *opaque)
 {
     BoardState *s = opaque;
+    int64_t prev = 0;
+    double peak = 0;
 
 #ifdef __APPLE__
     /* (macOS puts a thread's waits off by its standing, up to 9 ms for this one: a thread that only keeps time says so) */
     scribbler_mac_thread_keeps_time(SCALE_MS);
 #endif
     for (;;) {
-        qatomic_set(&s->w->beat_rt[s->chip], get_clock_realtime());
+        int64_t now = get_clock_realtime();
+
+        if (prev) {
+            /* how late the host woke this thread: what it does to every emulator just then, if to all alike */
+            peak = MAX(now - prev - SCALE_MS, peak * exp(-(now - prev) / STALL_LATE_NS));
+            qatomic_set(&s->w->beat_late_us[s->chip], (int32_t)MIN(peak / 1000, INT32_MAX));
+        }
+        prev = now;
+        qatomic_set(&s->w->beat_rt[s->chip], now);
         qemu_sleep_ns_precise(SCALE_MS);        /* (g_usleep() but on Windows and macOS: 1 ms there, not 1 to 2 - or 9, or 15.6, every beat a "stall") */
     }
     return NULL;
@@ -5259,8 +5364,9 @@ static void *stall_beat(void *opaque)
 static int stall_pct(BoardState *s, int64_t rt, int max_pct)
 {
     static int on = -1;
-    int64_t now = get_clock_realtime(), longest = 0;
-    int i, silent = -1;
+    int64_t now = get_clock_realtime(), beat[NMCU], run[NMCU], silence = 0, allowed = 0;
+    int32_t late[NMCU];
+    int i, n, c;
 
     if (on < 0) {
         on = !scribbler_getenv("STALL_WATCH") ? 1 : atoi(scribbler_getenv("STALL_WATCH"));
@@ -5268,31 +5374,39 @@ static int stall_pct(BoardState *s, int64_t rt, int max_pct)
     if (!on || !s->d || !s->w || (on != 2 && !qatomic_read(&cpu_clock_shared()->klipper))) {
         return 100;
     }
-    for (i = 0; i < s->d->nmcu && i < NMCU; i++) {
-        int64_t beat = qatomic_read(&s->w->beat_rt[i]);
-
-        if (i != s->chip && beat && now - beat > STALL_NS && now - beat < STALL_GONE_NS && now - beat > longest) {
-            longest = now - beat;
-            silent = i;
-        }
+    n = MIN(s->d->nmcu, NMCU);
+    for (i = 0; i < n; i++) {
+        beat[i] = qatomic_read(&s->w->beat_rt[i]);
+        run[i] = qatomic_read(&s->w->run_rt[i]);
+        late[i] = qatomic_read(&s->w->beat_late_us[i]);
     }
-    if (silent >= 0 && s->stall_chip < 0) {
-        s->stall_chip = silent;
-        s->stall_rt = qatomic_read(&s->w->beat_rt[silent]);
-        s->stall_back_rt = 0;
-    } else if (silent < 0 && s->stall_chip >= 0) {
-        int c = s->stall_chip;
+    if (s->stall_chip < 0) {
+        c = stall_silent(n, s->chip, now, beat, run, late, &silence, &allowed);
+        if (c >= 0) {
+            s->stall_chip = c;
+            s->stall_rt = now - silence;
+            s->stall_allowed = allowed;
+            s->stall_back_rt = 0;
+        }
+    } else {
+        int64_t last;
 
-        if (!s->stall_back_rt) {
+        c = s->stall_chip;
+        last = MAX(beat[c], run[c]);
+        if (!s->stall_back_rt && last > s->stall_rt) {
             /* it runs again: now it must catch up, which its next lag reports tell */
-            s->stall_back_rt = qatomic_read(&s->w->beat_rt[c]);
+            s->stall_back_rt = last;
             s->stall_seq = qatomic_read(&s->w->lag_seq[c]);
         }
-        if ((qatomic_read(&s->w->lag_seq[c]) != s->stall_seq && qatomic_read(&s->w->lag_us[c]) <= LAG_FREE_US) ||
-            now - s->stall_back_rt > STALL_CATCH_NS) {
-            fprintf(stderr, "stall at %.3f s: %s's emulator did not run for %.1f ms of the host's time, caught up in %.1f ms more; "
-                    "time slowed to 1/%.3g meanwhile\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, s->d->mcu_name[c],
-                    (s->stall_back_rt - s->stall_rt) / 1e6, (now - s->stall_back_rt) / 1e6, max_pct / 100.0);
+        if (!s->stall_back_rt && now - last >= STALL_GONE_NS) {
+            s->stall_chip = -1;             /* gone (switched off), not stalled */
+        } else if (s->stall_back_rt &&
+                   ((qatomic_read(&s->w->lag_seq[c]) != s->stall_seq && qatomic_read(&s->w->lag_us[c]) <= LAG_FREE_US) ||
+                    now - s->stall_back_rt > STALL_CATCH_NS)) {
+            fprintf(stderr, "stall at %.3f s: %s's emulator did not run for %.1f ms of the host's time (a stall past %.1f), "
+                    "caught up in %.1f ms more; time slowed to 1/%.3g meanwhile\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9,
+                    s->d->mcu_name[c], (s->stall_back_rt - s->stall_rt) / 1e6, s->stall_allowed / 1e6,
+                    (now - s->stall_back_rt) / 1e6, max_pct / 100.0);
             s->stall_chip = -1;
         }
     }
