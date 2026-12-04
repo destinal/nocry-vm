@@ -312,6 +312,7 @@ typedef struct KwFormat {
     uint8_t kind, nargs;                /* KW_... (KW_NONE: known, of no interest) and how many arguments; nargs 0xff: unknown id */
     char type[KW_ARGS];                 /* 'v' a number, 's' bytes with their count before them */
     int8_t at[4];                       /* KW_OID ...: which argument */
+    int8_t lead;                        /* a command's "clock" argument: when the chip is to act on it; -1 none */
 } KwFormat;
 
 typedef struct KWatch {
@@ -346,6 +347,11 @@ typedef struct KWatch {
     int64_t mv_early;                   /* the last move to arrive while the queue was full: how long before a place was free, ns */
     FILE *trace;                        /* SCRIBBLER_KW_TRACE: what arrives while the queue is nearly full; each trsync's reports and renewals, with the time left */
     int64_t lag_us;                     /* how far the emulator is behind the host's time (told by the emulator), for the trace */
+    /* the time Klipper's timed commands come with: see kw_lead() */
+    int64_t lead_least;                 /* the least of those not a trsync's since kw_tick() last took it, ns; INT64_MAX: none */
+    int64_t pressed_until;              /* the machine's time until which this chip finds the board late (ScribblerClock.pressed) */
+    int trs_renewals[KW_OIDS];          /* each trsync's set_timeouts since its start ... */
+    int64_t trs_lead_most[KW_OIDS];     /* ... and the most time one after the first came with: about the span Klipper gives */
 } KWatch;
 
 static int kw_vlq(const uint8_t *p, int n, int *i, int64_t *v)
@@ -412,6 +418,7 @@ static void kw_format(KWatch *k, bool to_chip, int id, const char *f)
     m = &k->fmt[!to_chip][KW_ID(id)];
     memset(m, 0, sizeof(*m));
     memset(m->at, -1, sizeof(m->at));
+    m->lead = -1;
     for (j = 0; j < (int)(sizeof(want) / sizeof(want[0])); j++) {
         if (strlen(want[j].name) == nl && !strncmp(f, want[j].name, nl)) {
             m->kind = want[j].kind;
@@ -439,6 +446,9 @@ static void kw_format(KWatch *k, bool to_chip, int id, const char *f)
             continue;
         }
         al = eq - arg;
+        if (to_chip && al == 5 && !strncmp(arg, "clock", 5)) {
+            m->lead = n;
+        }
         m->type[n] = strstr(eq, "s") && (!strchr(eq, ' ') || strstr(eq, "s") < strchr(eq, ' ')) ? 's' : 'v';
         for (j = 0; j < (int)(sizeof(want) / sizeof(want[0])); j++) {
             int a;
@@ -472,6 +482,7 @@ static void kw_reset(KWatch *k)
     k->zdict = z;
     k->zcap = zc;
     k->trace = trace;
+    k->lead_least = INT64_MAX;
     for (d = 0; d < 2; d++) {
         for (i = 0; i < KW_IDS; i++) {
             k->fmt[d][i].nargs = 0xff;
@@ -521,6 +532,72 @@ static int kw_moves(KWatch *k, int64_t ns, int64_t *free_in)
         *free_in = k->mv_room && k->mv_count >= k->mv_room && k->rate > 0 ? (int64_t)(next / k->rate) : 0;
     }
     return k->mv_count;
+}
+
+/*
+ * How late the board is, as the chip sees it: each command of Klipper's that says when the chip
+ * is to act on it (an argument "clock": a heater's or fan's next value, a stepper's next move -
+ * queue_step, from its first step -, a homing's start) comes some time ahead of that, which
+ * Klipper means it to: about 100 ms for its heaters, about as much for a homing's moves,
+ * seconds for a print's.  A board that runs late eats into that time, and at
+ * none left the chip shuts down ("Timer too close").  So that time is what tells whether a busy
+ * board matters: one that computes for a few hundred milliseconds (Moonraker, the screen,
+ * Klipper's own once-a-second work) while its commands keep coming 90 ms ahead is not late, and
+ * slowing time for it costs the printer its speed for nothing (2026-12-04: an idle SimpleAF K1C,
+ * heaters held, at up to 2.9 for 18 % of the time while its heaters' commands came 92-97 ms
+ * ahead).  Under KW_LEAD_TIGHT this chip says the board is late (ScribblerClock.pressed, for
+ * KW_PRESS_NS): the board's watch slows for its being busy only then, or while something moves
+ * (cpu-timers.c).  Under KW_LEAD_GUARD the chip asks for slower time itself (kw_tick(), as for a
+ * deadline: by KW_LEAD_GUARD over what was left) - a board starved of the host is not busy.
+ * A trsync's renewals are kept apart (KW_TRSYNC_SET_TIMEOUT): their span is Klipper's 25 ms or
+ * a firmware's own, and late is under KW_TRS_TIGHT_PM of the most a renewal of that homing came
+ * with (its first, sent ahead with the start, not counted).
+ */
+#define KW_LEAD_TIGHT       (60 * 1000000LL)       /* ns */
+#define KW_LEAD_GUARD       (40 * 1000000LL)
+#define KW_PRESS_NS         1000000000LL
+#define KW_TRS_TIGHT_PM     600
+
+/*
+ * A homing's renewal missing (kw_tick()): a deadline with less left than KW_TRS_URGENT_PM of the
+ * most a renewal of it came with.  Renewals come with nearly all of their span, and a late one
+ * still with half or more (a SimpleAF K1C's load-cell probes, 2026-12-04: 25-49 ms of 50, at every
+ * factor); one that has not come by then is not late but missing - the board stalled - and the
+ * deadline's own guard (kw_want_pct(), the span over what is left: 2 at half of it) gives too
+ * little too late: with the board no longer slowed for being busy while the renewals come on
+ * time, a 3 x 3 load-cell mesh failed with "Communication timeout during homing", a deadline
+ * down to 0.0 ms.  So then as slow as allowed at once: 40 % of 50 ms is 20 ms of the printer's
+ * time, at 20 the board has 400 ms of the host's to renew.
+ */
+#define KW_TRS_URGENT_PM    400
+
+static bool kw_trsync_urgent(const KWatch *k, int64_t ns)
+{
+    uint32_t now;
+    int i;
+
+    if (!k->have_clk || k->rate <= 0) {
+        return false;
+    }
+    now = kw_clock(k, ns);
+    for (i = 0; i < KW_OIDS; i++) {
+        if (k->trs_on[i] && k->trs_renewals[i] >= 2 && k->trs_lead_most[i] > 0) {
+            int64_t left = (int64_t)((int32_t)(k->trs_timeout[i] - now) / k->rate);
+
+            if (left >= 0 && left * 1000 < k->trs_lead_most[i] * KW_TRS_URGENT_PM) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void kw_lead(KWatch *k, int64_t lead, int64_t ns)
+{
+    k->lead_least = MIN(k->lead_least, lead);
+    if (lead < KW_LEAD_TIGHT) {
+        k->pressed_until = ns + KW_PRESS_NS;
+    }
 }
 
 static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int8_t *at, const uint8_t *data, int dlen, int64_t ns)
@@ -610,6 +687,13 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
             uint32_t begins = k->step_last[oid], now = kw_clock(k, ns);
 
             k->step_last[oid] += (uint32_t)(count * (int64_t)a + add * count * (count - 1) / 2);
+            if (k->have_clk && k->rate > 0) {
+                int64_t lead = (int64_t)((int32_t)(begins + a - now) / k->rate);    /* (its first step) */
+
+                if (lead > -2000000000LL && lead < 5000000000LL) {
+                    kw_lead(k, lead, ns);
+                }
+            }
             /*
              * It waits from now until the stepper begins it.  (The first move after a rest is
              * reckoned from the last step before the rest: begun at once - and that clock, more
@@ -628,6 +712,8 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
         }
         break;
     case KW_TRSYNC_START:
+        k->trs_renewals[oid] = 0;
+        k->trs_lead_most[oid] = 0;
         k->trs_on[oid] = false;             /* a deadline comes with the next message */
         k->trs_report[oid] = k->trs_first[oid] = a;
         k->trs_every[oid] = at[KW_B] >= 0 ? (uint32_t)v[at[KW_B]] : 0;
@@ -635,6 +721,17 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
     case KW_TRSYNC_SET_TIMEOUT:
         k->trs_on[oid] = true;
         k->trs_timeout[oid] = a;
+        if (k->have_clk && k->rate > 0) {
+            int64_t lead = (int64_t)((int32_t)(a - kw_clock(k, ns)) / k->rate);
+            int r = k->trs_renewals[oid]++;
+
+            if (r >= 1) {
+                k->trs_lead_most[oid] = MAX(k->trs_lead_most[oid], lead);
+            }
+            if (r >= 2 && lead * 1000 < k->trs_lead_most[oid] * KW_TRS_TIGHT_PM) {
+                k->pressed_until = ns + KW_PRESS_NS;
+            }
+        }
         if (k->trs_every[oid] && k->have_clk) {
             /*
              * The board renews when a chip of the homing reports, and the chips report every
@@ -720,6 +817,13 @@ static void kw_bytes(KWatch *k, int dir, const uint8_t *p, int n, int64_t ns)
                 }
                 if (a < f->nargs) {
                     break;
+                }
+                if (!dir && f->lead >= 0 && k->have_clk && k->rate > 0 && v[f->lead]) {
+                    int64_t lead = (int64_t)((int32_t)((uint32_t)v[f->lead] - kw_clock(k, ns)) / k->rate);
+
+                    if (f->kind != KW_TRSYNC_SET_TIMEOUT && lead > -2000000000LL && lead < 5000000000LL) {
+                        kw_lead(k, lead, ns);
+                    }
                 }
                 if (f->kind) {
                     kw_message(k, dir, f->kind, v, f->at, data, dlen, ns);
@@ -2085,6 +2189,42 @@ int main(void)
         CHECK(k.mv_room == 1024, "kw: the chip's room for moves from its config answer (%d)", k.mv_room);
         CHECK(kw_moves(&k, 2600000000, NULL) == 1, "kw: one move waits in the chip's queue (%d)", kw_moves(&k, 2600000000, NULL));
         CHECK(kw_moves(&k, 2601100000, NULL) == 0, "kw: ... and none once the stepper has begun it (%d)", kw_moves(&k, 2601100000, NULL));
+        /*
+         * How much time Klipper's timed commands come with (kw_lead()): a heater's next value 96 ms
+         * ahead - the board on time -, then one 30 ms ahead - late: the chip says so, and asks for
+         * 40 / 30.  At 2.7 s the chip's clock is 324000000.
+         */
+        kw_format(&k, true, 25, "queue_digital_out oid=%c clock=%u on_ticks=%u");
+        k.lead_least = INT64_MAX;
+        k.pressed_until = 0;
+        kw_test_send(&k, 0, 2700000000, "\x19", 4, 324000000u + 96 * 120000, 5000, -1);
+        CHECK(llabs(k.lead_least - 96000000) < 10000 && k.pressed_until == 0 && kw_want_pct(k.lead_least, KW_LEAD_GUARD, 2000) == 100,
+              "kw: a heater's command 96 ms ahead: the board on time (%.3f ms, %d %%)", k.lead_least / 1e6, kw_want_pct(k.lead_least, KW_LEAD_GUARD, 2000));
+        kw_test_send(&k, 0, 2700000000, "\x19", 4, 324000000u + 30 * 120000, 5000, -1);
+        CHECK(k.pressed_until == 2700000000 + KW_PRESS_NS && kw_want_pct(k.lead_least, KW_LEAD_GUARD, 2000) == 133,
+              "kw: ... one 30 ms ahead: late, for a second, and 40 / 30 asked for (%d %%)", kw_want_pct(k.lead_least, KW_LEAD_GUARD, 2000));
+        /* the steps above: their first step was 1 ms after the reset_step_clock's clock, sent 100 ms ahead below */
+        k.lead_least = INT64_MAX;
+        k.pressed_until = 0;
+        kw_test_send(&k, 0, 2800000000, "\x17", 5, 336000000u + 100 * 120000, -1, -1);
+        kw_test_send(&k, 0, 2800000000, "\x16", 5, 120000, 2, 0);
+        CHECK(llabs(k.lead_least - 100000000) < 10000 && k.pressed_until == 0, "kw: reset_step_clock and queue_step: 100 and 101 ms ahead (least %.3f ms)", k.lead_least / 1e6);
+        /*
+         * A homing's renewals (another trsync, from 2.9 s, clock 348000000; span 50 ms): the first,
+         * with the start, not counted; the next 50 ms ahead, then one 45 ms ahead - on time; then
+         * one with 10 ms left: late.  A deadline with 25 ms left is not urgent; with 15 left (of the
+         * most, 50), a renewal is missing: as slow as allowed.
+         */
+        kw_test_send(&k, 0, 2900000000, "\x14", 3, 348000000u, 900000, 2);
+        kw_test_send(&k, 0, 2900000000, "\x15", 3, 348000000u + 80 * 120000, -1, -1);
+        kw_test_send(&k, 0, 2907500000, "\x15", 3, 348900000u + 50 * 120000, -1, -1);
+        kw_test_send(&k, 0, 2920000000, "\x15", 3, 350400000u + 45 * 120000, -1, -1);
+        CHECK(k.pressed_until == 0 && !kw_trsync_urgent(&k, 2920000000), "kw: renewals 50 and 45 ms ahead of a 50 ms span: on time");
+        kw_test_send(&k, 0, 2960000000, "\x15", 3, 355200000u + 10 * 120000, -1, -1);
+        CHECK(k.pressed_until == 2960000000 + KW_PRESS_NS, "kw: one 10 ms ahead: late");
+        kw_test_send(&k, 0, 2970000000, "\x15", 3, 356400000u + 40 * 120000, -1, -1);
+        CHECK(!kw_trsync_urgent(&k, 2970000000 + 15000000), "kw: 25 ms left of a deadline, renewals with up to 50: not urgent");
+        CHECK(kw_trsync_urgent(&k, 2970000000 + 25000000), "kw: 15 ms left: a renewal missing, urgent");
     }
     {
         /*
@@ -3344,6 +3484,8 @@ struct BoardState {
     uint32_t stall_seq;                 /* ... its lag_seq then: a later report tells whether it has caught up */
     int64_t kw_rt, kw_since, kw_least;  /* when it was last reckoned (host's time); the episode's start; least time left, ns */
     bool kw_armed;                      /* a deadline is open: said in ScribblerClock.armed, for the board's emulator */
+    bool kw_moving, kw_pressed;         /* ... steps ahead, the board late (kw_lead()): ScribblerClock.moving, .pressed */
+    int64_t kw_lead_low;                /* the least time a command came with in this episode, when that slowed time; INT64_MAX none */
 
     Accel accel[NACCEL];
 
@@ -5622,13 +5764,27 @@ static void kw_tick(void *opaque)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), rt = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
     int64_t span = 0, left = s->kw.known ? kw_trsync_left(&s->kw, now, &span) : INT64_MAX, next = SCALE_MS;
     int max_pct = slow_factor_pct("LAG_SLOW", 2000), want = kw_want_pct(left, span, max_pct), cur = MAX(s->kw_pct, 100);
-    int arm = s->d ? lsm_arm_pct(s, now, max_pct) : 100;
-    bool open = left != INT64_MAX || arm > 100;
+    int arm = s->d ? lsm_arm_pct(s, now, max_pct) : 100, lead = 100;
+    bool open = left != INT64_MAX || arm > 100, moving, pressed;
+    ScribblerClock *c = cpu_clock_shared();
 
     if (s->kw.have_clk && s->kw.mv_count) {
         kw_moves(&s->kw, now, NULL);        /* (begun moves leave here too: the clock's count wraps in seconds) */
     }
-    want = MAX(want, arm);
+    if (s->kw.lead_least != INT64_MAX) {
+        /* a command came with less time ahead than KW_LEAD_GUARD: the board late (kw_lead()) */
+        lead = kw_want_pct(s->kw.lead_least, KW_LEAD_GUARD, max_pct);
+        if (lead > 100) {
+            s->kw_lead_low = MIN(s->kw_lead_low, s->kw.lead_least);
+        }
+        s->kw.lead_least = INT64_MAX;
+    }
+    if (left != INT64_MAX) {
+        if (kw_trsync_urgent(&s->kw, now)) {
+            want = max_pct;             /* a renewal missing: the board stalled */
+        }
+    }
+    want = MAX(MAX(want, arm), lead);
     if (want >= s->kw_top) {
         /* only a deadline's factor is held: a stall's lasts as the stall does (stall_pct()) */
         s->kw_top = want;
@@ -5653,15 +5809,35 @@ static void kw_tick(void *opaque)
     if (open != s->kw_armed) {
         s->kw_armed = open;
         if (s->kw_armed) {
-            qatomic_or(&cpu_clock_shared()->armed, 1 << s->chip);
+            qatomic_or(&c->armed, 1 << s->chip);
         } else {
-            qatomic_and(&cpu_clock_shared()->armed, ~(1 << s->chip));
+            qatomic_and(&c->armed, ~(1 << s->chip));
+        }
+    }
+    /* for the board's watch: whether something moves here, whether the board is late (kw_lead()) */
+    moving = kw_step_ahead(&s->kw, now) > 0 || (s->w && (qatomic_read(&s->w->slow) & SLOW_ACCEL_ON(s->chip)));
+    pressed = s->kw.pressed_until > now;
+    if (moving != s->kw_moving) {
+        s->kw_moving = moving;
+        if (moving) {
+            qatomic_or(&c->moving, 1 << s->chip);
+        } else {
+            qatomic_and(&c->moving, ~(1 << s->chip));
+        }
+    }
+    if (pressed != s->kw_pressed) {
+        s->kw_pressed = pressed;
+        if (pressed) {
+            qatomic_or(&c->pressed, 1 << s->chip);
+        } else {
+            qatomic_and(&c->pressed, ~(1 << s->chip));
         }
     }
     if (cur > 100 && s->kw_pct <= 100) {
         s->kw_since = now;
         s->kw_peak_pct = 0;
         s->kw_least = INT64_MAX;
+        s->kw_lead_low = lead > 100 ? s->kw_lead_low : INT64_MAX;
     }
     if (cur > 100) {
         s->kw_peak_pct = MAX(s->kw_peak_pct, cur);
@@ -5670,6 +5846,11 @@ static void kw_tick(void *opaque)
         if (s->kw_least != INT64_MAX) {
             fprintf(stderr, "Klipper late at %.3f s: a trsync deadline was down to %.1f ms away; time passed at down to 1/%.3g for %.2f s\n",
                     now / 1e9, s->kw_least / 1e6, s->kw_peak_pct / 100.0, (now - s->kw_since) / 1e9);
+        }
+        if (s->kw_lead_low != INT64_MAX) {
+            fprintf(stderr, "Klipper late at %.3f s: a command came %.1f ms before its time; time passed at down to 1/%.3g for %.2f s\n",
+                    now / 1e9, s->kw_lead_low / 1e6, s->kw_peak_pct / 100.0, (now - s->kw_since) / 1e9);
+            s->kw_lead_low = INT64_MAX;
         }
     }
     if (cur != s->kw_pct) {
@@ -7847,6 +8028,7 @@ static void board_init(BoardState *s)
         s->kw.trace = fopen(path, "a");
     }
     s->stall_chip = -1;
+    s->kw_lead_low = INT64_MAX;
     if (s->world_path) {
         QemuThread beat;
 
@@ -9316,7 +9498,8 @@ static char *boards_get_state(Object *obj, Error **errp)
         for (i = 0; i < d->nmcu && i < SCRIBBLER_CLOCK_CHIPS; i++) {
             g_string_append_printf(out, "%s%.2f", i ? "/" : " deadlines=", MAX(qatomic_read(&c->chip_pct[i]), 100) / 100.0);
         }
-        g_string_append_printf(out, " armed=%x core=%.2f", qatomic_read(&c->armed), MAX(qatomic_read(&c->core_pct), 100) / 100.0);
+        g_string_append_printf(out, " armed=%x moving=%x late=%x share=%d core=%.2f", qatomic_read(&c->armed), qatomic_read(&c->moving),
+                               qatomic_read(&c->pressed), qatomic_read(&c->board_share), MAX(qatomic_read(&c->core_pct), 100) / 100.0);
         if (s->kw.known) {
             g_string_append_printf(out, " steps_ahead=%.0fms", kw_step_ahead(&s->kw, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) / 1e6);
         }
