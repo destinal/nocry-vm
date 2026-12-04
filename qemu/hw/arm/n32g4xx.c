@@ -15,8 +15,10 @@
  * F1's layout (two configuration words a port), USART1 at 0x40013800 (interrupt 37), the
  * converters on the AHB bus at 0x40020800, 0x40020c00, 0x40021800, 0x40021c00.  The N32G430's
  * ports are in the F0's layout (mode, type, speed, pull, ... and a drive register at +0x2c) at
- * 0x40023400; its USART1 is the F1's, interrupt 36.  Register layouts: Nations' N32G45x SDK
- * (firmware/CMSIS/device/n32g45x.h) and Kalico's n32g430.h.
+ * 0x40023400; its USART1 is the F1's, interrupt 36.  Register layouts: Nations' N32G45x user
+ * manual V3.1.0 and SDK (firmware/CMSIS/device/n32g45x.h), Nations' N32G430 user manual V2.0.0
+ * and SDK (n32g430.h).  The N32G455 has no port F (PF2 and PF4, which Klipper's converter table
+ * names, are on the 128-pin N32G457 only): port F's registers are there but nothing uses them.
  *
  * Clocks: the firmware turns on the crystal and the PLL and waits for each to say it is stable,
  * then switches to the PLL and waits for that to show (both firmware sets give up and reset the
@@ -379,15 +381,17 @@ static void n32_tim_write(N32Timer *t, unsigned reg, uint32_t val)
 /*
  * The STM32F1's channels (control, count, peripheral and memory address a channel, from +0x08,
  * 0x14 apart), with Nations' request selection in a fifth word (+0x10 of the channel's) and a
- * register at +0xa8 that switches that selection on [Kalico's c5_eboard.c].  A request moves
+ * register at +0xa8 that switches that selection on (DMA_CHMAPEN, N32G45x user manual 8.5.10;
+ * the N32G430's manual has no such register).  A request moves
  * one item between the two addresses, as wide as the channel says; at the end of the count the
  * channel's "complete" flag (and its global one) is set and, if asked for, its interrupt comes;
  * a circular channel starts again.
  *   Which channel serves which request: on the N32G455 the STM32F1's fixed table (TIM1's update
  * on channel 5, USART3 sending on 2 and receiving on 3, USART2 on 7 and 6) - the selection
- * codes Kalico writes name the same channels (0x18: TIM1's update on channel 5); on the
- * N32G430 the selection code alone (0x32: TIM8's update, Kalico's c5_levelboard.c).  Only
- * these requests are made here.
+ * codes the firmware writes name the same channels (0x18: TIM1's update on channel 5); on the
+ * N32G430 the selection code alone (0x32: TIM8's update, Nations' N32G430 SDK
+ * DMA_REMAP_TIM8_UP).  Only these requests are made here.  On the N32G455 TIM8's update is a
+ * request of DMA2 (as on an STM32F1), which is not modelled: it moves nothing.
  */
 static void n32_dma_irqs(N32 *n)
 {
@@ -401,7 +405,7 @@ static void n32_dma_irqs(N32 *n)
 static void n32_dma_request(N32 *n, int req)
 {
     static const unsigned width[4] = { 1, 2, 4, 4 };
-    static const int g455_channel[] = { [REQ_TIM1_UP] = 5, [REQ_TIM8_UP] = 0, [REQ_USART2_TX] = 7,
+    static const int g455_channel[] = { [REQ_TIM1_UP] = 5, [REQ_TIM8_UP] = 0 /* DMA2's */, [REQ_USART2_TX] = 7,
                                         [REQ_USART2_RX] = 6, [REQ_USART3_TX] = 2, [REQ_USART3_RX] = 3 };
     int ch;
 
@@ -680,8 +684,9 @@ static void n32_uart_reset(N32Uart *u)
 /*
  * A conversion started by software (CTRL2: on, and bits 20 and 22, "external trigger" by
  * "software start") of the first input of the regular sequence (RSEQ3 bits 4-0) is done at
- * once: its result in DAT, "started" and "done" set in STS [Kalico's n32g45x_adc.c].  The
- * board is asked for converter u's input ch as 32 * u + ch (Kalico numbers the pins so too).
+ * once: its result in DAT, "started" and "done" set in STS (Nations' SDK n32g45x.h; Klipper's
+ * src/stm32/n32g45x_adc.c starts them so).  The board is asked for converter u's input ch as
+ * 32 * u + ch (scribbler's numbering, as for the GD32H737's converters).
  * The calibration bit (CTRL2 bit 2) clears itself; "ready" (CTRL3 bit 5) is set while the
  * converter is on.
  */
@@ -932,9 +937,13 @@ void n32_map(GD32State *s, Object *owner, const char *name)
     memory_region_init_io(&n->io, owner, &n32_ops, n, n_io, PERIPH_SIZE);
     memory_region_add_subregion(&s->mem, PERIPH_BASE, &n->io);
     /*
-     * The chip's own words: its flash size (KiB) at 0x1ffff7e0 and its unique number, where an
-     * STM32F1 has it (0x1ffff7e8: Kalico's chip id reads it there) and where Nations' SDK says
-     * (UID 0x1ffff7f0); made from the chip's name, so that each board has its own.
+     * The chip's own words, made from the chip's name so that each board has its own: its flash
+     * size (KiB) at 0x1ffff7e0 and a 96-bit unique number at 0x1ffff7e8, both where an STM32F1
+     * has them (RM0008 "Device electronic signature"; firmware built as an STM32F103 reads them
+     * there, Klipper's chip id among them - Nations' manuals have neither), and the 96-bit UID
+     * where the N32G45x user manual ("Unique device serial number") and SDK put it, 0x1ffff7f0.
+     * The two 12-byte copies overlap in 0x1ffff7f0-0x1ffff7f3, which keep the last four bytes
+     * of the 0x1ffff7e8 copy: the 0x1ffff7f0 copy differs from it there, and nothing reads both.
      */
     memory_region_init_rom(&n->sysmem, NULL, n_sys, 0x1000, &error_fatal);
     memory_region_add_subregion(&s->mem, 0x1ffff000, &n->sysmem);

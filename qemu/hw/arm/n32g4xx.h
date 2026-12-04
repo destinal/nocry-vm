@@ -13,7 +13,7 @@
 
 #define N32G455_HZ      144000000
 #define N32G430_HZ      128000000
-#define N32_NIRQ        96          /* the N32G455 has 83; the N32G430's table is not known */
+#define N32_NIRQ        96          /* the N32G455 has 85 (Nations' n32g45x.h IRQn_Type) */
 #define N32G455_USART1_IRQ  37
 #define N32G430_USART1_IRQ  36
 /* where FlashForge's boot stage puts the application (the start of a firmware package's .hex) */

@@ -154,9 +154,13 @@ const H737_ADC: [(&str, i64, i64); 24] = [
     ("PA0", 0, 16), ("PA1", 0, 17), ("PA4", 0, 18), ("PA5", 0, 19),
 ];
 
-/// The analogue inputs of a Nations N32G455 (the converters' channels by pin, as Kalico's
-/// src/stm32/n32g45x_adc.c has them; FlashForge's firmware converts its extruder1 thermistor,
-/// PA4, as ADC2's input 1 too): pin -> (converter, input), converter 0 being ADC1.
+/// The analogue inputs of a Nations N32G455 (the converters' channels by pin, as Klipper's
+/// src/stm32/n32g45x_adc.c has them - a table of facts, checked against the N32G455 datasheet
+/// V2.2.0's pin definitions; FlashForge's firmware converts its extruder1 thermistor, PA4, as
+/// ADC2's input 1 too): pin -> (converter, input), converter 0 being ADC1.  The pins on two
+/// converters (ADC12_INx: PC0-PC3, PA2; ADC34_INx: PE8, PD10-PD14) are on the one the firmware
+/// starts for them.  PF2 and PF4 are on the 128-pin N32G457 only (the N32G455 has no port F):
+/// harmless entries.
 const N32G455_ADC: [(&str, i64, i64); 40] = [
     ("PA0", 0, 1), ("PA1", 0, 2), ("PA6", 0, 3), ("PA3", 0, 4), ("PF4", 0, 5),
     ("PA4", 1, 1), ("PA5", 1, 2), ("PB1", 1, 3), ("PA7", 1, 4), ("PC4", 1, 5), ("PC0", 1, 6), ("PC1", 1, 7), ("PC2", 1, 8),

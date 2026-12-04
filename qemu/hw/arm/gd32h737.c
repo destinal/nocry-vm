@@ -66,7 +66,7 @@
 #define ITCM_SIZE       (64 * KiB)
 #define DTCM_BASE       0x20000000
 #define SYSMEM_BASE     0x1ff00000          /* the system memory (boot loader, factory data): the Creator 5's */
-#define SYSMEM_SIZE     (128 * KiB)
+#define SYSMEM_SIZE     (128 * KiB)         /* a choice: the datasheet's Table 2-2 end address is misprinted */
 #define DTCM_SIZE       (64 * KiB)
 #define AXI_BASE        0x24000000
 #define AXI_SIZE        0x000b0000
@@ -987,12 +987,14 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
     if (s->h7_creator5) {
         /*
          * The Creator 5's (only there, so the K3's chip stays as it was): the chip's system
-         * memory at 0x1FF00000, read only - its factory boot loader is not modelled (0xff), but
-         * the temperature sensor's factory calibration is in it at 0x1FF0F7C0/C2: the
-         * converter's reading at 25 C and at -40 C, 12 bits of 3.3 V (1650, 1100: values a
-         * GD32H737 leaves the factory with, not read from a chip).  Kalico's temperature_mcu
-         * reads them for its slope (both the same: a division by zero; nothing there: the
-         * firmware's bus fault, which c5_mainboardgd_fault.c reports).
+         * memory at 0x1FF00000 (GD32H737 datasheet Rev1.9, Table 2-2; 128 KiB is our choice),
+         * read only - its factory boot loader is not modelled (0xff), but the temperature
+         * sensor's factory calibration is in it at 0x1FF0F7C0/C2 (datasheet 4.18, Table 4-49:
+         * the converter's reading at 25 C and at -40 C, 12 bits of 3.3 V).  1650 and 1100 are
+         * values chosen here - plausible, different, within 12 bits - not FlashForge's or a
+         * real chip's.  Kalico's temperature_mcu reads them for its slope (both the same: a
+         * division by zero; nothing there: the firmware's bus fault, which
+         * c5_mainboardgd_fault.c reports).
          */
         uint8_t *sys;
 
