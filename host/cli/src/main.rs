@@ -209,7 +209,7 @@ const USAGE: &str = "usage: scribbler <command>
                                      can be taken; the list says which driver each has. macOS: storage, keyboards, mice
                                      and some cameras are not let go of without root. A real device answers in real
                                      time, a printer running slowed does not: devices with tight timing may misbehave
-                                     while the status bar says \"x slower\"
+                                     while the status bar shows a speed below 100 %
   usb ID allow pc:VENDOR:PRODUCT|pc:BUS.PORT [always]
                                      Linux: a device you have no permission on given to you, the password asked by
                                      the desktop's own dialog (polkit's pkexec) or on this terminal: once - an ACL

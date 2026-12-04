@@ -363,7 +363,7 @@ system runs from, a network adapter that is up. What each system allows:
 - **macOS:** storage, keyboards, mice and some cameras are not let go of without root; giving
   one of those to a printer fails, with the emulator's words. Other devices work as on Linux.
 
-A real device answers in real time; a printer that runs slowed ("x slower" in the status
+A real device answers in real time; a printer that runs slowed ("speed" below 100 % in the status
 bar) does not, so a device with tight timing may misbehave then. Written from the code and
 proven on Linux with a USB stick; Windows and macOS are unproven.
 
@@ -1562,6 +1562,16 @@ at the level of its pins: step and direction pulses move axes that press end swi
 warm a nozzle and a bed whose thermistors the chip's ADC reads; the stepper drivers answer on
 their one-wire serial lines; the CR-Touch takes its servo pulses and gives its signal; an HX711
 reports the force on the nozzle when it is driven into the bed.
+
+Heaters simulated: the hot ends (`[extruder]` to `[extruder3]`), the bed (`[heater_bed]`), and
+any `[heater_generic NAME]` (and `[heater_chamber NAME]` with a `heater_pin`) on a chip's pins
+with a thermistor on an analogue input - Klipper's built-in thermistor types or a `[thermistor]`
+of the configuration. One whose name says "chamber" heats the chamber's air (a 200 W element,
+assumed); any other heats a small lump of its own (40 W, assumed). The chamber is simulated as
+air that the bed, the hot ends and chamber heaters warm, that loses heat through the walls and
+faster while the chamber's fans run; every chamber sensor (`[temperature_sensor ...chamber...]`,
+a chamber `[temperature_fan]`, a chamber heater's own) reads it. The K2 Pro's and K2 Plus's
+`chamber_heater` heats; the K3's `[heater_chamber]` names no heater pin and is not simulated.
 
 `run-machine.sh` starts the emulators and joins the serial lines (the pad's UART1, 230400 baud).
 The mainboard's clock is the count of executed instructions held to real time

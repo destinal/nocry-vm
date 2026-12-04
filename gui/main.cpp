@@ -1261,8 +1261,12 @@ private:
         tempLabel->setText(tr("Nozzle %1 °C   Bed %2 °C").arg(p["hotend"].toDouble(), 0, 'f', 0).arg(p["bed"].toDouble(), 0, 'f', 0));
         double slow = p["slow"].toDouble(1);
         QString why = p["slow_for"].toString();
-        timeLabel->setText(paused ? tr("paused") : slow > 1.01 ? tr("time %1x slower%2").arg(slow, 0, 'f', 1).arg(why.isEmpty() ? QString() : tr(" (%1)").arg(why)) : tr("real time"));
-        timeLabel->setToolTip(slowDownTip(paused || slow <= 1.01 ? QString() : why));
+        // speed as emulators show it (Dolphin's "Speed: 91%"): the printer's time against real time,
+        // 100 % = real time; one figure reads the same for slowing down and, later, fast-forward
+        const int speed = slow > 0 ? int(100.0 / slow + 0.5) : 100;
+        timeLabel->setText(paused ? tr("paused") : slow > 1.01 ? tr("speed %1 %%2").arg(speed).arg(why.isEmpty() ? QString() : tr(" (%1)").arg(why)) : tr("real time"));
+        timeLabel->setToolTip(slowDownTip(paused || slow <= 1.01 ? QString() : why)
+                              + (paused || slow <= 1.01 ? QString() : tr("\n1 s of the printer's time takes %1 s of real time.").arg(slow, 0, 'f', 2)));
 
         // strips of lights: red, green, blue for each
         const QJsonArray leds = p["leds"].toArray();

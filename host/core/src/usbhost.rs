@@ -21,7 +21,7 @@
 //! and network adapters that are up.
 //!
 //! Time: a real device answers in real time; a printer that runs slowed (the status bar's
-//! "x slower") does not, so a device with tight timing (a camera's stream, a serial adapter at
+//! "speed" below 100 %) does not, so a device with tight timing (a camera's stream, a serial adapter at
 //! speed) may be seen by the printer as too fast. Nothing here changes the slow-down.
 
 use crate::machine::Machine;
@@ -343,7 +343,7 @@ pub fn list(m: &Machine) -> Value {
         v
     }).collect();
     json!({"devices": devices, "plugged": now, "error": error, "allowed": crate::usbaccess::allowed()["devices"],
-           "note": "A real device answers in real time; a printer that runs slowed does not, so devices with tight timing may misbehave while the status bar says \"x slower\"."})
+           "note": "A real device answers in real time; a printer that runs slowed does not, so devices with tight timing may misbehave while the status bar shows a speed below 100 %."})
 }
 
 pub(crate) fn find(all: &[Device], what: &str) -> Result<Device> {
