@@ -10880,3 +10880,76 @@ clean. Not run: n32-vectors (no N32 model change), describe-all (no description 
   none (35 C at rest, as with the motors off).
 - Startup shows "mcu 'levelboard'/'eheaterboard': Timeout on connect" retries in klippy.log both ways
   (62 simulated vs 30 emulated lines) - the wake script's order; Klipper comes up.
+
+## EXPERIMENTAL usb_composite, second part: the K1 family and the Nebula Pad (2026-12-04)
+
+Follows "EXPERIMENTAL: the Creator 5's camera and USB socket as one bulk-only USB device" above.
+boards.json k1 and nebula now have "composite" too, with two differences from the Creator 5:
+
+- **Stock Creality firmware: refused.** Creality's camera service (auto_uvc.sh: cam_app, the
+  identity in /tmp/.cam_version, the web camera on :8080) is started by
+  /etc/udev/rules.d/60-persistent-v4l.rules, which matches only a camera behind the board's hub:
+  K1 1.3.3.5 `ID_PATH=="platform-13500000.otg_new-usb-0:1.*"` (and DEVPATH `.../1-1/1-1.*`), KE
+  V1.1.0.12 only ports `0:1.1:1.0` and `0:1.2:1.0`. The composite device is 1-1 (ID_PATH
+  `...usb-0:1:1.0`): SEEN on a stock K1C - no /dev/v4l/by-id/main-video-*, no cam_app, no
+  .cam_version (cam_util by hand still reads `CCX2F3299_000100` through the extension unit). So
+  "composite_firmware": "simpleaf": `set ID usb_composite=on` and a start are refused on the stock
+  firmware with that reason (SEEN on the K1C and the KE); SimpleAF (detected as tweaks.rs does:
+  its start_end.cfg or heat-soak pin) runs its own ustreamer on /dev/video4, which takes the camera
+  wherever it is. The owner is asked whether he wants an option that adjusts the rule; the vendor
+  image is not touched.
+- **Re-plug at once ("composite_gap_ms": 0).** The X2000E's 4.4 kernel suspends the root hub the
+  moment its port is empty (usb1 autosuspend_delay_ms 0) and its dwc2 driver does not wake it for
+  a device plugged in then: with the Creator 5's 500 ms re-plug the device never came back (SEEN:
+  HPRT0 0x1001 connected, usb1 "suspended", nothing enumerated; `echo on > .../usb1/power/control`
+  made the next re-plug work). Now the medium is changed first and the device goes out and back in
+  on one QMP connection: the hub driver sees one connect change with a device there, drops the old
+  one and enumerates the new. The Creator 5 keeps its 500 ms (not re-tested).
+- Limits (refused, never a silent fall-back to the hub; said in the tweak's text): at a start any
+  -device on usb-bus.0 (USB serial/CAN adapters, the BTT Eddy's USB cable, usbhost devices, the
+  Creator 5's usb-net) and, on the Ingenic boards, the machine options that make x2000.c plug the
+  filament boxes' USB adapter in by itself (cfs-usb=ch341: the K1 CFS kit's CH340 cable; cfs=: the
+  CFS-C adapter); while running, `attach ... usb-rs485|usb-can` and `usb ID plug pc:...` are
+  refused with the reason (SEEN: "the adapter rs1 would need usb-bus.0 too..."); attaching one or a
+  USB Eddy to a printer that is off says its next start will refuse it. The K1/Nebula "ethernet"
+  network is the SoC's GMAC (npcm-gmac in x2000.c), not USB: no conflict.
+
+**Measured** (my CLI build of these commits, the installed emulators (fb4e7ff); CPUs 10-14; a
+webcam `attach ID webcam identity=creality` 1280x720 MJPEG at 15 fps; one stream client; 30 s
+windows; fast_heat on, nothing heated; host load 9-22 from other jobs):
+
+| | hub (default) | composite |
+|---|---|---|
+| K1C stock (v4l2-ctl --stream-mmap in the guest, 15 fps) | 87, 89 % core; 5721, 5780 IRQ/s; SOF on; speed 1.08-1.13 | 77, 77 %; 47 IRQ/s; SOF off; speed 1.10-1.14 (*) |
+| K1C SimpleAF (ustreamer via Fluidd's /webcam/) | 110, 110 %; 7059, 7340 IRQ/s; SOF on; speed 1.08-1.10; load 9 | 79, 86 % then 89, 89 %; 47 IRQ/s; SOF off; speed 1.02-1.04; load 9-13 |
+| K1 Max SimpleAF (same) | 111, 111 %; 6351, 6678 IRQ/s; SOF on; slowed to 1.60-1.68 (load 21-22; 113/101 % at 1.42-1.60, load 29-32) | 94, 97 % then 98, 99 %; 47 IRQ/s; SOF off; speed 1.03-1.10; load 9-12 |
+
+ustreamer captured_fps 14.8-15.0 in every window, both modes; Fluidd and Mainsail /webcam/
+snapshots 200 image/jpeg, ~2.7-2.8 MB in 5 s of /webcam/?action=stream through each. Idle (no
+stream) both modes had SOF off (the hub autosuspends). (*) composite on stock firmware is refused
+now; that pair was taken before the rule, with the camera read by hand.
+
+**Sticks** (composite, the camera streaming; a 64 MiB FAT32 stick with a 3 MB blob and a G-code):
+K1C stock 13/13 unplug+plug cycles, K1C SimpleAF 10/10, K1 Max SimpleAF 5/5 - automounted by
+Creality's 10-mount-udisk.rules at /tmp/udisk/sda1 each time (2.0-5.0 s), sha256 equal, SimpleAF's
+gcodes/usb link and Moonraker's file list show usb/cktest.gcode, ustreamer back online at 15 fps by
+itself; camera gap (no frame sent) 1.9-2.9 s per re-plug. Screens: the stock K1C's Files > USB
+drive tab lists cktest and is Empty after eject, GrumpyScreen's USB tab lists it - both only when
+the tab is opened again, and GrumpyScreen keeps the ejected file listed: the SAME in hub mode on
+the same printers (usb.rs unmounts before the pull, so Creality's script never calls
+`ubus udisk set_state 0`). Kernel: a WARNING (sysfs group not found for 'media0' in uvc_delete) at
+a re-plug while a streamer holds the camera - a 4.4 uvcvideo quirk, no oops; the hub mode never
+unplugs the camera.
+
+Not tested: the Nebula Pad in composite mode (no SimpleAF golden for the KE / CR-10 SE; stock is
+refused, SEEN on the KE); the CR-10 SE at all (gold-cr10se-look is another job's); the Creator 5
+after the check_bus/replug refactor (unchanged path: gap 500 ms, no firmware rule). The stock
+cam_app stops after ~73 frames on "Unable to decode video frame" (the X2000 JPEG path) in hub mode
+too - not this job's.
+
+Commits: c3f46d2 (boards, firmware rule, at-once re-plug, check_bus), d7d0ae3 (live plugs refused,
+notes at attach). Checks: cargo test on the committed tree, `cargo check --target
+x86_64-pc-windows-gnu`. Printers (stopped, kept): test-ck1c (stock, usb_composite off),
+test-ck1c-saf (from k1c-simpleaf, on), test-ck1max-saf (from saf-k1-max, on), test-cke (from
+ke-stock). Work files: ~/scribbler-work/compk1-job (bin/measure.sh, cycle.sh, camgap.py - HMP, not
+QMP, which takes one client and the launcher needs it -, tap.py; gaps/, shots/).
