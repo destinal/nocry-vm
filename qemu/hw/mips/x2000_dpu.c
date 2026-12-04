@@ -117,7 +117,12 @@ static void dpu_vsync(void *opaque)
         if ((desc[3] & 2) && (le32_to_cpu(ctrl) & 6) == 2) {
             /* the composer only writes frames back (the rotator's pictures): showing goes on */
             d->chain = desc[0];
-        } else if (desc[3] & 2) {               /* go on with the composer */
+        } else if ((desc[3] & 2) && d->reg[DC_FRM_CFG_ADDR >> 2]) {
+            /*
+             * go on with the composer - one that has been given a frame: the Creator 5's
+             * soc_fb.ko marks its simple-read frames so and never sets the composer up; going
+             * there showed a "frame" read from address 0, black every other refresh
+             */
             d->srd = false;
             d->cmp = true;
         } else if (!(desc[3] & 1)) {            /* not the end of the chain */
