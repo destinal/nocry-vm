@@ -62,6 +62,17 @@ impl Moonraker {
         self.get("/server/info", wait)
     }
 
+    /// The cameras Moonraker knows ({"webcams": [{"name", "uid", "stream_url", "source", ...}]}).
+    pub fn webcams(&self) -> Result<Value> {
+        self.get("/server/webcams/list", Duration::from_secs(5))
+    }
+
+    /// A camera into Moonraker's database (`item`: name, service, stream_url, ...; with the
+    /// "uid" of one there, that one changed).
+    pub fn put_webcam(&self, item: Value) -> Result<Value> {
+        self.post("/server/webcams/item", Some(item), Duration::from_secs(10))
+    }
+
     /// Klipper's objects, as /printer/objects/query gives them ({"print_stats": {...}, ...}).
     pub fn objects(&self, names: &[&str]) -> Result<Value> {
         Ok(self.get(&format!("/printer/objects/query?{}", names.join("&")), Duration::from_secs(5))?["status"].clone())

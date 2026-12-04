@@ -76,6 +76,8 @@ fn store(m: &mut Machine, cameras: Vec<Value>) -> Result<()> {
             fresh.meta["attachments"] = json!({});
         }
         fresh.meta["attachments"]["cameras"] = json!(cameras);
+        // its stream's port (8080) forwarded on a printer made before it was: given now, from the next start
+        fresh.allocate_ports();
     }
     fresh.save()?;
     m.meta = fresh.meta;
@@ -474,6 +476,65 @@ pub fn serve(m: &Machine, ends: &mut Endpoints) {
         let Ok(s) = listener.accept() else { continue };
         let (id, run) = (id.clone(), run.clone());
         std::thread::spawn(move || session(&id, &run, s));
+    });
+    keep_in_moonraker(m.id.clone());
+}
+
+/// The name of the camera entry kept in the printer's Moonraker (`keep_in_moonraker`).
+pub const MOONRAKER_CAM: &str = "scribbler";
+
+/// The stream and snapshot of the camera streamer at `port` of this computer, by what it answers
+/// with a picture: ustreamer's /snapshot (OpenCreator's), else mjpg_streamer's ?action=snapshot.
+fn streamer_urls(port: u64) -> Option<(String, String)> {
+    let base = format!("http://127.0.0.1:{port}");
+    // (the first picture waits for the renderer to start)
+    let agent = crate::moonraker::client(Duration::from_secs(2), Duration::from_secs(20));
+    let picture = |path: &str| agent.get(&format!("{base}{path}")).call().ok().is_some_and(|r| r.content_type().starts_with("image/"));
+    if picture("/snapshot") {
+        return Some((format!("{base}/stream"), format!("{base}/snapshot")));
+    }
+    if picture("/?action=snapshot") {
+        return Some((format!("{base}/?action=stream"), format!("{base}/?action=snapshot")));
+    }
+    None
+}
+
+/// While the printer runs (a thread of its run): where it has a camera and Moonraker, a camera
+/// entry of scribbler's own ("scribbler") in Moonraker's database, pointing at the streamer's
+/// port as forwarded to this computer - the firmware's own entries name the printer's address on
+/// the emulator's network, which a browser here cannot reach (OpenCreator's http://10.0.2.15:8080).
+/// Those are left as they are. Put in once the streamer answers with a picture; again if changed.
+fn keep_in_moonraker(id: String) {
+    let mut said = String::new();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(20));
+        let Ok(m) = Machine::open(&id) else { return };
+        let (Some(port), Some(net)) = (m.meta["net_more"][crate::machine::CAMERA_GUEST_PORT.to_string()].as_u64(), m.meta["net_port"].as_u64()) else { continue };
+        if stored(&m).is_empty() || m.meta["settings"]["network"].as_str().unwrap_or("none") == "none" {
+            continue;
+        }
+        let mk = crate::moonraker::Moonraker::at(net as u16 + 3);
+        let Ok(list) = mk.webcams() else { continue };
+        let ours = list["webcams"].as_array().into_iter().flatten().find(|w| w["name"] == MOONRAKER_CAM).cloned();
+        let base = format!("http://127.0.0.1:{port}/");
+        if ours.as_ref().is_some_and(|w| w["stream_url"].as_str().is_some_and(|u| u.starts_with(&base)) && w["enabled"] == true) {
+            continue;
+        }
+        let Some((stream, snapshot)) = streamer_urls(port) else { continue };
+        let mut item = json!({"name": MOONRAKER_CAM, "location": "printer", "service": "mjpegstreamer-adaptive", "enabled": true,
+                              "target_fps": 15, "stream_url": stream, "snapshot_url": snapshot});
+        if let Some(uid) = ours.as_ref().and_then(|w| w["uid"].as_str()) {
+            item["uid"] = json!(uid);
+        }
+        match mk.put_webcam(item) {
+            Ok(_) => println!("camera: \"{MOONRAKER_CAM}\" put into Moonraker's cameras ({stream}), for Fluidd and Mainsail on this computer"),
+            // (said once, not every time it is tried again)
+            Err(e) if format!("{e:#}") != said => {
+                said = format!("{e:#}");
+                eprintln!("camera: could not be put into Moonraker's cameras ({said})");
+            }
+            Err(_) => {}
+        }
     });
 }
 

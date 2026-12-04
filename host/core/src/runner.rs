@@ -446,6 +446,21 @@ pub fn run(m: &Machine) -> Result<()> {
 
 /// One start of the printer's emulators, until they end (`start`); Ok(true): to be started again.
 fn run_once(m: &Machine, run: &Path) -> Result<bool> {
+    // Ports added since the launcher that started it was built (the camera's 8080): given now,
+    // beside the ones it has (none of those moves)
+    let given;
+    let m = match Machine::open(&m.id) {
+        Ok(mut x) => {
+            let before = x.meta.clone();
+            x.allocate_ports();
+            if x.meta != before {
+                let _ = x.save();
+            }
+            given = x;
+            &given
+        }
+        Err(_) => m,
+    };
     // The description is made here once more: the launcher that prepared this start may be a
     // window opened before this program was built, with older rules and an older list of models.
     if let Err(e) = m.prepare() {
