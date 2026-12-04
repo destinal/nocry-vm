@@ -2710,7 +2710,7 @@ index 53b9c83..3365525 100644
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..35d923f 100644
+index 9919b46..8509516 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -2885,7 +2885,7 @@ index 9919b46..35d923f 100644
          timers_state.cpu_ticks_enabled = 1;
      }
      seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-@@ -266,9 +394,224 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
+@@ -266,9 +394,249 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
  
  TimersState timers_state;
  
@@ -2960,6 +2960,22 @@ index 9919b46..35d923f 100644
 + * processors given 11-17 % of a core, and stayed at 20 (so did the Creator 5 with the host
 + * only moderately busy).  A board that computes gets its share of the host and is slowed as
 + * before; one starved of the host is left to lag's and the deadlines' watches (printer_boards.c).
++ *   But not while deadlines are open on two chips or more (a homing whose endstop is on another
++ * chip than its motors: Klipper gives them 25 ms, where one chip alone has 250): then the board
++ * counts as busy whether it computes or waits for the host, and when it is busy and gets less
++ * of the host's CPU than its processors not halted would take running (share, per mille), the
++ * factor goes up at once by as much (1000 / share), not 10 % a step.  A starved board is helped
++ * by a slower clock as much as a busy one - it gets more of the host's time for each of its own
++ * milliseconds - and such a deadline is short and soon over.  With one chip's deadline alone - a
++ * sensorless homing, a probe on the motors' own chip (a K1C's whole G28) - the board is watched
++ * as before.  Seen on the CR-10 SE (2026-12-04; its CR-Touch on the tool
++ * head's chip, Z on the mainboard's: Klipper's 25 ms between two chips): with other work on the
++ * host its board's processors waited 5-19 ms of each 10 for a host CPU, were counted at a third,
++ * the factor stayed near 2, Klipper renewed a chip's deadline 30 ms and more late, and the
++ * chip's own guard reached 20 only once the deadline had passed - "Communication timeout during
++ * homing z" (key21) 18 times in 8 G28 Z with three busy loops on the printer's five host CPUs.
++ * Counting the starved time as busy alone (10 % a step): 18 in 6; with the step by the share:
++ * none in 8, each G28 Z 37-52 s where it was 70-130 s with the retries.
 + */
 +#define WATCH_TICK_US       1000
 +#define WATCH_WINDOW_NS     (10 * SCALE_MS)
@@ -3028,7 +3044,8 @@ index 9919b46..35d923f 100644
 +        }
 +        now = get_clock();
 +        if (now - start >= WATCH_WINDOW_NS) {
-+            int i, n = 0, most = 0, sum = 0, busy;
++            int i, n = 0, most = 0, sum = 0, busy, share = 1000, armed = qatomic_read(&slow_share->armed);
++            bool between = armed & (armed - 1);     /* deadlines open on two chips or more: Klipper's 25 ms */
 +
 +            WITH_RCU_READ_LOCK_GUARD() {
 +                CPU_FOREACH(cpu) {
@@ -3049,6 +3066,9 @@ index 9919b46..35d923f 100644
 +                int cpu_pm = MAX(0, (int)((u - used) * 1000 / MAX(now - start, 1)));
 +
 +                used = u;
++                if (sum) {
++                    share = MIN(1000, cpu_pm * 1000 / sum);     /* (per mille of what they would take running) */
++                }
 +                if (cpu_pm * 2 < sum) {
 +                    busy = busy * cpu_pm * 2 / sum;
 +                }
@@ -3057,8 +3077,13 @@ index 9919b46..35d923f 100644
 +            qatomic_set(&slow_share->board_mean, n ? sum / n : 0);
 +            qatomic_set(&slow_share->board_seq, slow_share->board_seq + 1);
 +            smooth += (busy - smooth) / 10;     /* about 100 ms */
-+            if (qatomic_read(&slow_share->armed)) {
-+                pct = board_want_pct(pct, MAX(smooth, busy), max_pct, true);
++            if (armed) {
++                /* a deadline between chips open: busy whether it computes or waits for the host (above) */
++                pct = board_want_pct(pct, MAX(smooth, between ? most : busy), max_pct, true);
++                if (between && most > WATCH_HIGH && share < 1000) {
++                    /* and short of the host's CPU for what its processors would run: slower at once, by as much */
++                    pct = MIN(max_pct, MAX(pct, MAX(pct, 100) * 1000 / MAX(share, 50)));
++                }
 +            } else {
 +                pct = qatomic_read(&slow_share->klipper) ? board_want_pct(pct, smooth, max_pct, false) : 0;
 +            }

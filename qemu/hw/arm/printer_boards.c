@@ -344,7 +344,7 @@ typedef struct KWatch {
     int mv_count, mv_room;              /* how many of them in all; how many moves the chip said it has room for */
     int mv_peak;                        /* the most since it was last asked (the trace) */
     int64_t mv_early;                   /* the last move to arrive while the queue was full: how long before a place was free, ns */
-    FILE *trace;                        /* SCRIBBLER_KW_TRACE: what arrives while the queue is nearly full */
+    FILE *trace;                        /* SCRIBBLER_KW_TRACE: what arrives while the queue is nearly full; each trsync's reports and renewals, with the time left */
     int64_t lag_us;                     /* how far the emulator is behind the host's time (told by the emulator), for the trace */
 } KWatch;
 
@@ -568,6 +568,12 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
         if (!a) {
             k->trs_on[oid] = false;         /* it has triggered or expired: no deadline any more */
         }
+        if (k->trace && k->have_clk && k->rate > 0) {
+            fprintf(k->trace, "%.6f rt %.6f trsync oid=%d report can_trigger=%d clock=%u now=%u to deadline %.3f ms, factor %d, behind %.3f ms, board busy %d pct %d\n",
+                    ns / 1e9, get_clock_realtime() / 1e9, oid, (int)a, at[KW_B] >= 0 ? (uint32_t)v[at[KW_B]] : 0, kw_clock(k, ns),
+                    k->trs_on[oid] ? (int32_t)(k->trs_timeout[oid] - kw_clock(k, ns)) / k->rate / 1e6 : -1.0, cpu_clock_slow_pct, k->lag_us / 1e3,
+                    qatomic_read(&cpu_clock_shared()->board_busy), qatomic_read(&cpu_clock_shared()->board_pct));
+        }
         break;
     case KW_RESET_STEP_CLOCK:
         k->step_last[oid] = a;
@@ -638,9 +644,18 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
 
             k->trs_due[oid] = ((int32_t)(k->trs_first[oid] - c) > 0 ? k->trs_first[oid] : c) + k->trs_every[oid];
         }
+        if (k->trace && k->have_clk && k->rate > 0) {
+            fprintf(k->trace, "%.6f rt %.6f trsync oid=%d set_timeout clock=%u now=%u to deadline %.3f ms, factor %d, behind %.3f ms\n",
+                    ns / 1e9, get_clock_realtime() / 1e9, oid, a, kw_clock(k, ns), (int32_t)(a - kw_clock(k, ns)) / k->rate / 1e6,
+                    cpu_clock_slow_pct, k->lag_us / 1e3);
+        }
         break;
     case KW_TRSYNC_TRIGGER:
         k->trs_on[oid] = false;
+        if (k->trace) {
+            fprintf(k->trace, "%.6f rt %.6f trsync oid=%d trigger\n", ns / 1e9, get_clock_realtime() / 1e9, oid);
+            fflush(k->trace);
+        }
         break;
     }
 }
@@ -4630,6 +4645,10 @@ static void touch_control(BoardState *s, int level)
         return;
     }
     us = (now - s->touch_rise) / (mcu->hz / 1000000);
+    if (scribbler_getenv("WIRE_DEBUG")) {
+        fprintf(stderr, "cr-touch at %.6f s: control pulse %u us (mode %d down %d hit %d)\n",
+                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, us, s->w->touch_mode, s->w->touch_down, s->w->touch_hit);
+    }
     if (us > 550 && us < 750) {                 /* pin down */
         s->w->touch_down = true;
         s->w->touch_mode = s->w->touch_hit = false;
