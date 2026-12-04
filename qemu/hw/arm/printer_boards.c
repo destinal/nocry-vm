@@ -801,6 +801,66 @@ static int kw_want_pct(int64_t left, int64_t span, int max_pct)
 }
 
 /*
+ * The lag control's judgement (lag_tick()).  Each chip's emulator tells every millisecond of its
+ * time how far it is behind the time it should keep; what counts is the lag that lasts - the
+ * least it told over its last LAG_WINDOW to twice LAG_WINDOW reports (lag_floor_add()).  An
+ * emulator the host woke a few milliseconds late reports that much at its next tick and is
+ * near again a few ticks later: a wait for the host, which a slower clock hardly shortens.  One
+ * the host cannot give what it needs stays behind at every report, and its least grows.
+ *   Until 2026-12-04 every report counted: on a host busy with other work every chip now and
+ * then waited a few milliseconds, each such wait raised the factor 3 % a tick, and the next
+ * came before all were near enough again to let it fall - a K1C under 8 busy loops sat at a
+ * median of 6-8 (max 11-17) with its chips getting what they needed at 2.
+ *   From the lasting lag the factor (lag_want_pct()): above LAG_FREE_US slower, the more the
+ * further behind (1 % a tick and 1 % more for each further ms, at most 3 %); after the last
+ * rise it holds for LAG_HOLD_TICKS, then once all are within LAG_CLOSE_US 1 % faster a tick -
+ * so a host that gives the chips just too little settles near the factor that suffices,
+ * rather than swinging between it and full speed.
+ */
+#define LAG_WINDOW      16
+#define LAG_HOLD_TICKS  200
+#define LAG_FREE_US     1500
+#define LAG_CLOSE_US    500
+
+typedef struct LagFloor {
+    int32_t cur, prev;      /* the least of the reports in this block of LAG_WINDOW, and in the one before */
+    int n;                  /* reports in this block; 0: none yet */
+} LagFloor;
+
+static int lag_floor_add(LagFloor *f, int lag_us)
+{
+    if (!f->n) {
+        f->cur = f->prev = lag_us;
+        f->n = 1;
+    } else if (f->n >= LAG_WINDOW) {
+        f->prev = f->cur;
+        f->cur = lag_us;
+        f->n = 1;
+    } else {
+        f->cur = MIN(f->cur, lag_us);
+        f->n++;
+    }
+    return MIN(f->cur, f->prev);
+}
+
+/* the next factor lag asks for, per cent (100: none), from the one now and the lasting lag of the chip furthest behind */
+static int lag_want_pct(int cur, int floor_us, int *hold, int max_pct)
+{
+    cur = MAX(cur, 100);
+    if (floor_us > LAG_FREE_US) {
+        int step = MIN(3, 1 + (floor_us - LAG_FREE_US) / 1000);
+
+        *hold = LAG_HOLD_TICKS;
+        return MIN(max_pct, cur + cur * step / 100 + 1);
+    }
+    if (*hold > 0) {
+        --*hold;
+        return cur;
+    }
+    return floor_us < LAG_CLOSE_US ? MAX(100, cur - cur / 100 - 1) : cur;
+}
+
+/*
  * The stall watch's judgement (stall_pct()): which other chip's emulator has stopped, if any.
  * A chip shows that it runs in two ways: its beat thread writes the host's time every
  * millisecond (beat_rt, stall_beat()), and its processor's millisecond tick does (run_rt,
@@ -2068,6 +2128,51 @@ int main(void)
     }
     {
         /*
+         * The lag control, a tick a millisecond: a chip the host wakes 4 ms late every 10 ms and
+         * that is near again 4 ticks later; one that gets 70 % of what it needs (behind 0.3 ms
+         * more at each tick) and is slowed for; the factor settling, holding, letting go.
+         */
+        LagFloor f = { 0 };
+        int t, fl = 0, most = 0, pct = 100, hold = 0, rose = 0, top;
+
+        for (t = 0; t < 1000; t++) {
+            int lag = t % 10 >= 6 ? (10 - t % 10) * 1000 : 50;
+
+            fl = lag_floor_add(&f, lag);
+            most = MAX(most, fl);
+            pct = lag_want_pct(pct, fl, &hold, 2000);
+        }
+        CHECK(most == 50 && pct == 100, "lag: woken 4 ms late every 10 ms, near again in 4: lasting %d us, factor %d %%", most, pct);
+        f = (LagFloor){ 0 };
+        for (t = 0, fl = 0; t < 1000 && fl <= LAG_FREE_US; t++) {
+            fl = lag_floor_add(&f, 300 * t);
+        }
+        CHECK(t > 5 && t < 2 * LAG_WINDOW + 10, "lag: a chip falling behind 0.3 ms a tick counts once it lasts: tick %d", t);
+        for (t = 0; t < 30; t++) {
+            pct = lag_want_pct(pct, 3000, &hold, 2000);
+        }
+        rose = pct;
+        CHECK(rose > 150 && rose < 300, "lag: 3 ms lasting for 30 ticks: slower, 2 %% a tick (%d %%)", rose);
+        top = pct;
+        for (t = 0; t < LAG_HOLD_TICKS; t++) {
+            pct = lag_want_pct(pct, 100, &hold, 2000);
+        }
+        CHECK(pct == top, "lag: near again: the factor holds for %d ticks (%d %%)", LAG_HOLD_TICKS, pct);
+        for (t = 0; t < 30; t++) {
+            pct = lag_want_pct(pct, 1000, &hold, 2000);
+        }
+        CHECK(pct == top, "lag: between 0.5 and 1.5 ms it stays (%d %%)", pct);
+        for (t = 0; t < 400 && pct > 100; t++) {
+            pct = lag_want_pct(pct, 100, &hold, 2000);
+        }
+        CHECK(pct == 100 && t > 40 && t < 200, "lag: then 1 %% faster a tick, back to full speed in %d ticks", t);
+        for (t = 0, pct = 100; t < 300; t++) {
+            pct = lag_want_pct(pct, 50000, &hold, 2000);
+        }
+        CHECK(pct == 2000, "lag: far behind: up to the most (%d %%)", pct);
+    }
+    {
+        /*
          * Four gauges under a 220 mm bed, at its corners 15 mm in (the K1C on its CFS-C
          * line), read as its bed chip's firmware reads them (bed0_110_G21): per gauge, clock
          * low and look at the data line; low: 24 rising edges, each bit taken after the
@@ -3104,6 +3209,7 @@ typedef struct World {
     int64_t run_rt[NMCU];
     int32_t beat_late_us[NMCU];
     int32_t door_open;              /* bit 0 the front door, bit 1 the lid: opened by hand (control door=, lid=; see doors_pins()) */
+    int32_t lag_floor_us[NMCU];     /* how far each chip's emulator is behind, as it lasts (lag_floor_add()) */
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -3219,6 +3325,8 @@ struct BoardState {
     uint32_t lag_seen[NMCU];
     int lag_quiet[NMCU], lag_peak_pct, lag_peak_us, lag_worst;
     int64_t lag_since;
+    LagFloor lag_floor;                 /* this chip's lasting lag (lag_floor_add()) */
+    int lag_hold;                       /* chip 0: ticks the factor holds after a rise (lag_want_pct()) */
     /* the mains watch's signal: see mains_tick() */
     QEMUTimer *mains_timer;
     bool mains_high;
@@ -5214,16 +5322,15 @@ static void feeder_wheels(BoardState *s)
  * chip's clock bend, and a print ends in "Internal error in MCU 'nozzle_mcu' stepcompress"
  * (a step before the last one).  So every chip's emulator says each millisecond how far
  * behind it is, and the first chip's slows time for all of the printer's emulators, the
- * SoC's too, by as much as the one furthest behind needs: while one is more than 1.5 ms
- * behind, 3 % slower every millisecond, at most SCRIBBLER_LAG_SLOW times (20; 1: never); once
- * all are within half a millisecond, 2 % faster every millisecond.  Klipper sees none of
- * it: all its clocks slow as one.
+ * SoC's too, by as much as the one furthest behind needs: while one stays more than 1.5 ms
+ * behind, slower every millisecond, at most SCRIBBLER_LAG_SLOW times (20; 1: never); once all
+ * are within half a millisecond, faster again (lag_floor_add(), lag_want_pct(): what lasts
+ * counts, not each wait for the host).  Klipper sees none of it: all its clocks slow as one.
  *   The factor must be free to go as high as it takes.  With at most 4 and a host busier
  * than that could make up for, a chip was 1.9 s behind when the host had time again - and
  * ran to catch up, which bent its clock just as falling behind does.
  */
 #define LAG_TICK_NS     SCALE_MS
-#define LAG_FREE_US     1500
 /*
  * The next whole millisecond of the machine's time after `now`.  The emulator's own timers that
  * run every millisecond or every few (lag_tick(), kw_tick() at rest, motion_report()) are kept
@@ -5231,7 +5338,6 @@ static void feeder_wheels(BoardState *s)
  * for all of them, not once for each (each wake costs the host tens of microseconds).
  */
 #define MS_GRID_NEXT(now)   ((now) - (now) % SCALE_MS + SCALE_MS)
-#define LAG_CLOSE_US    500
 #define LAG_GONE_TICKS  500
 
 static void lag_tick(void *opaque)
@@ -5243,6 +5349,7 @@ static void lag_tick(void *opaque)
     int i;
 
     w->lag_us[s->chip] = MAX(lag, 0);
+    qatomic_set(&w->lag_floor_us[s->chip], lag_floor_add(&s->lag_floor, MAX(lag, 0)));
     w->lag_seq[s->chip]++;
     qatomic_set(&w->run_rt[s->chip], get_clock_realtime());
     probe_descent_rest(s, now);
@@ -5257,13 +5364,12 @@ static void lag_tick(void *opaque)
 
             s->lag_quiet[i] = seq == s->lag_seen[i] ? s->lag_quiet[i] + 1 : 0;
             s->lag_seen[i] = seq;
-            if (s->lag_quiet[i] < LAG_GONE_TICKS && w->lag_us[i] > worst) {
-                worst = w->lag_us[i];
+            if (s->lag_quiet[i] < LAG_GONE_TICKS && qatomic_read(&w->lag_floor_us[i]) > worst) {
+                worst = qatomic_read(&w->lag_floor_us[i]);
                 worst_chip = i;
             }
         }
-        want = worst > LAG_FREE_US ? MIN(max_pct, cur + cur * 3 / 100 + 1) :
-               worst < LAG_CLOSE_US ? MAX(100, cur - cur * 2 / 100 - 1) : cur;
+        want = lag_want_pct(cur, worst, &s->lag_hold, max_pct);
         if (want != cur) {
             qatomic_set(&w->lag_pct, want > 100 ? want : 0);
             board_slow_apply(s);
@@ -5277,7 +5383,7 @@ static void lag_tick(void *opaque)
             }
             s->lag_peak_us = MAX(s->lag_peak_us, worst);
             if (want <= 100) {
-                fprintf(stderr, "lag at %.3f s: %s was up to %.1f ms behind; time passed at down to 1/%.3g for %.2f s\n",
+                fprintf(stderr, "lag at %.3f s: %s was up to %.1f ms behind, lasting; time passed at down to 1/%.3g for %.2f s\n",
                         now / 1e9, s->d->mcu_name[s->lag_worst], s->lag_peak_us / 1e3, s->lag_peak_pct / 100.0,
                         (now - s->lag_since) / 1e9);
             }
@@ -7593,6 +7699,7 @@ static void board_init(BoardState *s)
         s->w->slow = 0;
         s->w->lag_pct = 0;
         memset(s->w->lag_us, 0, sizeof(s->w->lag_us));
+        memset(s->w->lag_floor_us, 0, sizeof(s->w->lag_floor_us));
         s->w->heat_on = s->w->fan_run = s->w->probe_hit = 0;
         s->w->filament_out = s->w->fan_blocked = s->w->therm_open = s->w->heater_dead = 0;
         s->w->bed_tilt[0] = s->w->bed_tilt[1] = s->w->bed_bow = 0;
@@ -9190,6 +9297,11 @@ static char *boards_get_state(Object *obj, Error **errp)
             g_string_append_printf(out, "%s%.1f", i ? "/" : "", s->w->lag_us[i] / 1e3);
         }
         g_string_append_printf(out, "ms slowed=%.2f", MAX(s->w->lag_pct, 100) / 100.0);
+        g_string_append_printf(out, " lasting=");
+        for (i = 0; i < d->nmcu; i++) {
+            g_string_append_printf(out, "%s%.1f", i ? "/" : "", qatomic_read(&s->w->lag_floor_us[i]) / 1e3);
+        }
+        g_string_append_printf(out, "ms");
     }
     {
         /* the factor in force and who asks for what: the board, being busy; each chip, for Klipper's deadlines */
