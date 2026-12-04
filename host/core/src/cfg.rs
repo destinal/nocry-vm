@@ -2232,7 +2232,6 @@ cut_pos_max:-10
         assert_eq!(d["axes"][0]["stop_high"], json!(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
 
     #[test]
     fn the_creator5_pros_door_and_lid() {
@@ -2257,3 +2256,4 @@ cut_pos_max:-10
         assert_eq!(d.get("doors"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}

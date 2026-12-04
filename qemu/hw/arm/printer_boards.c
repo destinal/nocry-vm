@@ -2574,9 +2574,6 @@ typedef struct BoardDesc {
         double hz, high;            /* the signal's frequency, and the share of its period it is high */
     } mains;
     /*
-     * Filament feeders with wheels that the filament turns on its way to a tool head (the Snapmaker
-     * U1's; "feeders"): each wheel a pin of the mainboard's chip that pulses as the filament
-    /*
      * Door switches ("doors": the FlashForge Creator 5 Pro's front door, [gcode_button frontDoor],
      * and top lid, topDoor): closed unless opened by hand (control door=open, lid=open; World
      * door_open).  closed_low: the pin is low while it is closed.  pin NOPIN: none.
@@ -2585,6 +2582,9 @@ typedef struct BoardDesc {
         int pin;
         bool closed_low;
     } door[2];                      /* 0 the front door, 1 the lid */
+    /*
+     * Filament feeders with wheels that the filament turns on its way to a tool head (the Snapmaker
+     * U1's; "feeders"): each wheel a pin of the mainboard's chip that pulses as the filament
      * passes.  See feeder_wheels().  nfeeder 0: none.
      */
     struct {
@@ -3031,6 +3031,7 @@ typedef struct World {
        and how late the host has lately woken each one's beat thread (stall_beat(): a decaying peak, us) */
     int64_t run_rt[NMCU];
     int32_t beat_late_us[NMCU];
+    int32_t door_open;              /* bit 0 the front door, bit 1 the lid: opened by hand (control door=, lid=; see doors_pins()) */
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -3038,7 +3039,6 @@ enum { SLOW_PROBE = 2, SLOW_ACCEL = 4 };
 #define SLOW_ACCEL_ON(chip) (SLOW_ACCEL << (chip))
 #define SLOW_ACCEL_ANY      (SLOW_ACCEL_ON(NMCU) - SLOW_ACCEL)
 
-    int32_t door_open;              /* bit 0 the front door, bit 1 the lid: opened by hand (control door=, lid=; see doors_pins()) */
 /*
  * A PCF8574 on an I2C bus that the chip's firmware makes by hand on two of its pins (the K3's
  * mainboard: it tells Klipper which nozzle each of the four hot ends has, two bits each).
@@ -4248,13 +4248,6 @@ static void c5_tell(BoardState *s)
     board_notify(s, s->d->dock.dock_pin[0]);
 }
 
-/* the carriage has moved (docks_update(), in the emulator of the chip that steps X and Y) */
-static void c5_docks_carriage(BoardState *s)
-{
-    const typeof(s->d->dock) *k = &s->d->dock;
-    double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y);
-    int i, in = -1;
-
 /* the door switches, where they are: closed unless opened by hand */
 static void doors_pins(BoardState *s)
 {
@@ -4264,6 +4257,13 @@ static void doors_pins(BoardState *s)
         pin_set(s, s->d->door[i].pin, (s->w->door_open >> i & 1) == s->d->door[i].closed_low);
     }
 }
+
+/* the carriage has moved (docks_update(), in the emulator of the chip that steps X and Y) */
+static void c5_docks_carriage(BoardState *s)
+{
+    const typeof(s->d->dock) *k = &s->d->dock;
+    double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y);
+    int i, in = -1;
 
     for (i = 0; i < k->n; i++) {
         if (fabs(y - k->y[i]) <= C5_ALIGN_MM && x >= k->x[i] - C5_SEAT_MM) {
@@ -5937,6 +5937,7 @@ static void board_look(void *opaque)
     changer_update(s);
     changer_head(s);
     c5_pins(s);                                 /* the Creator 5's docks: the heads' switches, the lock's */
+    doors_pins(s);
     {
         int i;
 
@@ -5955,7 +5956,6 @@ static void board_look(void *opaque)
 static void board_notify(BoardState *s, int pin)
 {
     int chip = pin >> 8;
-    doors_pins(s);
 
     if (pin == NOPIN || pin_here(s, pin) || !s->world_path) {
         return;
@@ -7516,6 +7516,7 @@ static void board_init(BoardState *s)
         /* tool heads with docks: all in their docks, the plate on, the nozzles where the description puts them */
         s->w->tool_on = s->w->head_out = s->w->dock_jam = s->w->dock_in = s->w->plate_off = 0;
         s->w->lock_at = s->w->lock_holds = 0;  /* the Creator 5's tool lock: open */
+        s->w->door_open = 0;                    /* doors and lid closed */
         for (i = 0; i < NPLACE; i++) {
             s->w->epos[i] = 0;
             for (int c = 0; c < 3; c++) {
@@ -7532,9 +7533,9 @@ static void board_init(BoardState *s)
     }
     zlimit_update(s);
     cutter_update(s);
+    doors_pins(s);
     s->hotend = d->hotend;
     s->bed = d->bed;
-        s->w->door_open = 0;                    /* doors and lid closed */
     s->hotend.temp = s->bed.temp = s->room;
     s->hotend.since = s->bed.since = now;
     for (i = 0; i < d->nhotend_more; i++) {
@@ -7551,7 +7552,6 @@ static void board_init(BoardState *s)
     }
     for (i = 0; i < d->ngeneric; i++) {
         s->generic[i] = d->generic[i];
-    doors_pins(s);
         s->generic[i].temp = s->room;
         s->generic[i].since = now;
         heat_run_init(&s->generic[i].run, d->heat_boost, d->heat_scale);
@@ -8636,6 +8636,13 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    sub = qdict_get_qdict(o, "doors");
+    for (i = 0; i < 2; i++) {
+        const QDict *door = sub ? qdict_get_qdict(sub, i ? "lid" : "door") : NULL;
+
+        d->door[i].pin = desc_pin(door, "pin");
+        d->door[i].closed_low = door && qdict_get_try_bool(door, "closed_low", true);
+    }
     sub = qdict_get_qdict(o, "docks");
     l = sub ? qdict_get_qlist(sub, "heads") : NULL;
     d->dock.n = 0;
@@ -8657,13 +8664,6 @@ static const BoardDesc *desc_load(const char *path)
                 i = d->dock.n++;
                 d->dock.x[i] = desc_num(h, "x", 0);
                 d->dock.y[i] = desc_num(h, "y", 0);
-    sub = qdict_get_qdict(o, "doors");
-    for (i = 0; i < 2; i++) {
-        const QDict *door = sub ? qdict_get_qdict(sub, i ? "lid" : "door") : NULL;
-
-        d->door[i].pin = desc_pin(door, "pin");
-        d->door[i].closed_low = door && qdict_get_try_bool(door, "closed_low", true);
-    }
                 d->dock.latch[i] = desc_num(h, "latch", 10);
                 d->dock.retract[i] = MAX(0.1, MIN(fabs(d->dock.latch[i]) / 2, desc_num(h, "retract", 1.5)));
                 for (int c = 0; c < 3; c++) {
@@ -9191,6 +9191,18 @@ static void boards_set_control(Object *obj, const char *value, Error **errp)
             w->plate_off = !strcmp(v, "off");   /* the build plate taken off the bed; =on */
         } else if (!strcmp(words[i], "mains")) {
             w->mains_off = !strcmp(v, "off");   /* the mains cut, for the firmware's power-loss recovery; =on */
+        } else if (!strcmp(words[i], "door") || !strcmp(words[i], "lid")) {
+            /* door=open|closed: the front door (the Creator 5 Pro's), lid=open|closed: the top lid */
+            int bit = words[i][0] == 'l' ? 2 : 1;
+
+            if (!strcmp(v, "open")) {
+                qatomic_or(&w->door_open, bit);
+            } else if (!strcmp(v, "closed")) {
+                qatomic_and(&w->door_open, ~bit);
+            } else {
+                error_setg(errp, "control: %s=open or %s=closed", words[i], words[i]);
+                return;
+            }
         } else if (!strcmp(words[i], "bed_tilt_x")) {
             w->bed_tilt[0] = g_ascii_strtod(v, NULL);
         } else if (!strcmp(words[i], "bed_tilt_y")) {
@@ -9212,18 +9224,6 @@ static void boards_set_control(Object *obj, const char *value, Error **errp)
         }
     }
     board_look(s);
-        } else if (!strcmp(words[i], "door") || !strcmp(words[i], "lid")) {
-            /* door=open|closed: the front door (the Creator 5 Pro's), lid=open|closed: the top lid */
-            int bit = words[i][0] == 'l' ? 2 : 1;
-
-            if (!strcmp(v, "open")) {
-                qatomic_or(&w->door_open, bit);
-            } else if (!strcmp(v, "closed")) {
-                qatomic_and(&w->door_open, ~bit);
-            } else {
-                error_setg(errp, "control: %s=open or %s=closed", words[i], words[i]);
-                return;
-            }
     for (i = 0; i < s->d->nmcu; i++) {
         board_notify(s, P(i, 'A', 0));
     }
@@ -9393,6 +9393,15 @@ static char *boards_get_status(Object *obj, Error **errp)
         /* a printer that watches the mains: whether they are there (control mains=off cuts them) */
         g_string_append_printf(o, ", \"mains\": %s", w->mains_off ? "false" : "true");
     }
+    if (d->door[0].pin != NOPIN || d->door[1].pin != NOPIN) {
+        /* door switches: whether the front door and the lid are open (control door=open, lid=open); null: none */
+        g_string_append(o, ", \"doors\": {");
+        for (i = 0; i < 2; i++) {
+            g_string_append_printf(o, "%s\"%s\": %s", i ? ", " : "", i ? "lid_open" : "door_open",
+                                   d->door[i].pin == NOPIN ? "null" : w->door_open >> i & 1 ? "true" : "false");
+        }
+        g_string_append(o, "}");
+    }
     if (d->changer.nplace) {
         /* the nozzle changer: its places, and where each hot end is (the place's number; the number of places: in the head) */
         g_string_append_printf(o, ", \"changer\": {\"place_y\": %g, \"place_x\": [", d->changer.place_y);
@@ -9414,15 +9423,6 @@ static char *boards_get_status(Object *obj, Error **errp)
                 g_string_append_printf(o, "%s%d", k ? ", " : "", w->led[i][k]);
             }
             g_string_append(o, "]");
-    if (d->door[0].pin != NOPIN || d->door[1].pin != NOPIN) {
-        /* door switches: whether the front door and the lid are open (control door=open, lid=open); null: none */
-        g_string_append(o, ", \"doors\": {");
-        for (i = 0; i < 2; i++) {
-            g_string_append_printf(o, "%s\"%s\": %s", i ? ", " : "", i ? "lid_open" : "door_open",
-                                   d->door[i].pin == NOPIN ? "null" : w->door_open >> i & 1 ? "true" : "false");
-        }
-        g_string_append(o, "}");
-    }
         }
     }
     g_string_append(o, "]}");
