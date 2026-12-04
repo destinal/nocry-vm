@@ -330,6 +330,9 @@ typedef struct KWatch {
     bool step_any;
     bool trs_on[KW_OIDS];               /* a trsync with a deadline */
     uint32_t trs_timeout[KW_OIDS], trs_report[KW_OIDS];
+    uint32_t trs_every[KW_OIDS];        /* how often the chips report (trsync_start's report_ticks; 0: not known) */
+    uint32_t trs_first[KW_OIDS];        /* this chip's first report (trsync_start's report_clock) */
+    uint32_t trs_due[KW_OIDS];          /* the chip's clock by which the board is due to renew the deadline again */
     /* the dictionary as it comes, zlib-compressed: identify_response's pieces */
     uint8_t *zdict;
     uint32_t zlen, zcap;
@@ -392,7 +395,7 @@ static void kw_format(KWatch *k, bool to_chip, int id, const char *f)
         { "trsync_state", KW_TRSYNC_STATE, { "oid", "can_trigger", "clock" } },
         { "reset_step_clock", KW_RESET_STEP_CLOCK, { "oid", "clock" } },
         { "queue_step", KW_QUEUE_STEP, { "oid", "interval", "count", "add" } },
-        { "trsync_start", KW_TRSYNC_START, { "oid", "report_clock" } },
+        { "trsync_start", KW_TRSYNC_START, { "oid", "report_clock", "report_ticks" } },
         { "trsync_set_timeout", KW_TRSYNC_SET_TIMEOUT, { "oid", "clock" } },
         { "trsync_trigger", KW_TRSYNC_TRIGGER, { "oid" } },
         { "config", KW_CONFIG, { NULL, "move_count" } },
@@ -618,11 +621,23 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
         break;
     case KW_TRSYNC_START:
         k->trs_on[oid] = false;             /* a deadline comes with the next message */
-        k->trs_report[oid] = a;
+        k->trs_report[oid] = k->trs_first[oid] = a;
+        k->trs_every[oid] = at[KW_B] >= 0 ? (uint32_t)v[at[KW_B]] : 0;
         break;
     case KW_TRSYNC_SET_TIMEOUT:
         k->trs_on[oid] = true;
         k->trs_timeout[oid] = a;
+        if (k->trs_every[oid] && k->have_clk) {
+            /*
+             * The board renews when a chip of the homing reports, and the chips report every
+             * trs_every: the next renewal is due at most that long after this one - or after
+             * this chip's first report, for the deadline that comes with the start, which is
+             * sent ahead of its time (kw_trsync_left())
+             */
+            uint32_t c = kw_clock(k, ns);
+
+            k->trs_due[oid] = ((int32_t)(k->trs_first[oid] - c) > 0 ? k->trs_first[oid] : c) + k->trs_every[oid];
+        }
         break;
     case KW_TRSYNC_TRIGGER:
         k->trs_on[oid] = false;
@@ -717,8 +732,24 @@ static int64_t kw_trsync_left(KWatch *k, int64_t ns, int64_t *span)
             if (left < 0) {
                 k->trs_on[i] = false;       /* passed: it expired, or ended in a way not seen here */
             } else if (left < best) {
+                int32_t span_clk = (int32_t)(k->trs_timeout[i] - k->trs_report[i]);
+
+                /*
+                 * A board on time renews a deadline whenever a chip of the homing reports, and
+                 * the chips report every trs_every; until the next report what is left runs down
+                 * with nobody late (with Snapmaker's 50 ms and a report every 15, to 35 ms - which
+                 * read as 1.43 times too slow, all through every probe of the U1's bed mesh;
+                 * Klipper's own 25 ms with a report every 7.5 the same) - and with several chips
+                 * the renewal follows the report of whichever reported longest ago, not this
+                 * chip's own.  So the board is late only once the next renewal is due
+                 * (trs_due), and the span is what it then had left.  Without report_ticks, from
+                 * this chip's last report as before.
+                 */
+                if (k->trs_every[i] && (int32_t)(k->trs_timeout[i] - k->trs_due[i]) > 0) {
+                    span_clk = (int32_t)(k->trs_timeout[i] - k->trs_due[i]);
+                }
                 best = left;
-                *span = (int64_t)((int32_t)(k->trs_timeout[i] - k->trs_report[i]) / k->rate);
+                *span = (int64_t)(span_clk / k->rate);
             }
         }
     }
@@ -1932,20 +1963,33 @@ int main(void)
         kw_test_send(&k, 1, 2000000000, "\x09\x05\x03" "abc", -1, -1, -1, -1);     /* an output message with a string */
         kw_test_send(&k, 1, 2000000000, "\x07", 240000000u, -1, -1, -1);
         CHECK(k.have_clk && fabs(k.rate - 0.12) < 1e-6 && kw_clock(&k, 2500000000) == 300000000u, "kw: the chip's clock from its answers (%.4f per ns)", k.rate);
-        /* trsync started at the chip's clock 300000000, reports every 10 ms, timeout 25 ms after the report */
-        kw_test_send(&k, 0, 2500000000, "\x14", 2, 300000000u, 1200000, 2);
-        kw_test_send(&k, 0, 2500000000, "\x15", 2, 303000000u, -1, -1);
-        ns = 2500000000 + 5000000;          /* 5 ms on: 20 left of 25 */
-        left = kw_trsync_left(&k, ns, &span);
+        /*
+         * A trsync of two chips as Klipper runs one (Snapmaker's: deadline 50 ms after the
+         * older of the chips' last reports, reports every 15 ms, this chip's at 0, 15, 30 ...,
+         * the other's at 7.5, 22.5 ...), from this chip's clock 300000000 at 2.5 s, 120 per us.
+         * The board renews at each report; until the next one, what is left runs down with
+         * nobody late - before 2026-12 that read as up to 50 / 35, 1.43 times too slow.
+         */
+        kw_test_send(&k, 0, 2500000000, "\x14", 2, 300000000u, 1800000, 2);
+        kw_test_send(&k, 0, 2500000000, "\x15", 2, 306000000u, -1, -1);       /* with the start: 50 ms */
+        left = kw_trsync_left(&k, 2500000000 + 10000000, &span);
         pct = kw_want_pct(left, span, 2000);
-        CHECK(left > 19900000 && left < 20100000 && span > 24900000 && span < 25100000 && pct == 125,
-              "kw: 20 ms of 25 left: 25 / 20 (%.2f ms left of %.2f, %d %%)", left / 1e6, span / 1e6, pct);
-        left = kw_trsync_left(&k, 2500000000 + 21000000, &span);
+        CHECK(left > 39900000 && left < 40100000 && span > 34900000 && span < 35100000 && pct == 100,
+              "kw: 10 ms after the start, the first renewal due at 15: not slowed (%.2f ms left of %.2f, %d %%)", left / 1e6, span / 1e6, pct);
+        kw_test_send(&k, 0, 2508000000, "\x15", 2, 306000000u, -1, -1);       /* the other chip reported at 7.5: still 0 + 50 */
+        pct = kw_want_pct(kw_trsync_left(&k, 2500000000 + 14000000, &span), span, 2000);
+        CHECK(pct == 100, "kw: renewed for the other chip's report: not slowed at 14 ms (%d %%; was 50 / 36)", pct);
+        kw_test_send(&k, 1, 2515000000, "\x62", 2, 1, 0, 301800000u);      /* this chip reports at 15 (id -30) */
+        kw_test_send(&k, 0, 2516000000, "\x15", 2, 306900000u, -1, -1);       /* renewed: 7.5 + 50 */
+        left = kw_trsync_left(&k, 2500000000 + 22000000, &span);
         pct = kw_want_pct(left, span, 2000);
-        CHECK(pct > 610 && pct < 640, "kw: 4 ms left of 25: 25 / 4, %d %%", pct);
-        left = kw_trsync_left(&k, 2500000000 + 24990000, &span);
+        CHECK(pct == 100, "kw: renewed for this chip's report, the next due at 31: not slowed at 22 (%.2f ms left of %.2f, %d %%)", left / 1e6, span / 1e6, pct);
+        left = kw_trsync_left(&k, 2500000000 + 40000000, &span);       /* the board stopped renewing */
+        pct = kw_want_pct(left, span, 2000);
+        CHECK(pct > 145 && pct < 157, "kw: 9 ms past the renewal due: 26.5 / 17.5, %d %%", pct);
+        left = kw_trsync_left(&k, 2500000000 + 57490000, &span);
         CHECK(kw_want_pct(left, span, 2000) == 2000, "kw: at the deadline: as slow as allowed");
-        CHECK(kw_trsync_left(&k, 2500000000 + 26000000, &span) == INT64_MAX && !k.trs_on[2], "kw: a deadline that has passed is dropped");
+        CHECK(kw_trsync_left(&k, 2500000000 + 58500000, &span) == INT64_MAX && !k.trs_on[2], "kw: a deadline that has passed is dropped");
         kw_test_send(&k, 1, 2600000000, "\x62", 2, 0, 0, 312000000u);   /* the chip says it is done (id -30) */
         CHECK(!k.trs_on[2], "kw: trsync_state can_trigger=0 ends it");
         /* steps: from clock 312000000, 100 steps 1200 apart (1 ms each), then 10 more with each 10 longer */
