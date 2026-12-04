@@ -11039,3 +11039,126 @@ k1c-cfsc.md (self-check, a print) - not re-run here.
 Checks: KLIPPER_SIM_TEST 209 / 0 failed and PRINTER_BOARDS_TEST 96 / 0 on both committed trees;
 cargo test simchips on b34a7be's tree. Printers of mine, stopped and kept: test-k1max-cfsc
 (chips=simulated, fast_heat=on), test-k1c-cfsc (chips=simulated, fast_heat=on, no network).
+
+## Simulated chips on USB and on CAN: the Sovol SV08, the CAN toolhead board; the U1's plan (2026-12-04)
+
+Commits dbd878f (the transports), b386b8c (the toolhead connects; cfg.rs) and this section's.
+Work folder ~/scribbler-work/src/simsv08-work (notes.md: every number with its time; runs/: logs;
+s = my CLI on CPUs 10-14 with my emulators; sync.sh / dropk.py: a private tree of HEAD + my hunks).
+Printer "test - sv08 sim" (test-sv08-sim) from the golden sv08-stock; stopped and kept.
+
+**On USB** (klipper_sim_usb.c.inc, no QEMU in it; `cc -DKLIPPER_SIM_USB_TEST -x c -o tu
+klipper_sim_usb.c.inc && ./tu`, 59 checks): a simulated chip whose line is its USB port (the SV08's
+two STM32F103s; an AT32F415, a U1 head) is a USB device at the chip's end of the existing chip
+cable (usb_chip_link.h); the board's end is unchanged. printer_boards.c gives the chip's USB
+controller no chardev when the chip is simulated; the glue takes serial_hd(0).
+- The device is the firmware's own: Klipper keeps its descriptors and a table of them (wValue,
+  wIndex, address, length) in flash; the table is found by the record that leads to a device
+  descriptor and read whole (fallback: the descriptors by their shapes). Checked on Sovol's 7.22
+  and the U1's at32f415.bin (Snapmaker's versioned product string comes out as theirs). The
+  serial number, not in the table (the chip's id at run time), is made from the chip's number as
+  Klipper does (hex, high half first): /dev/serial/by-id is the same as with the emulated chip
+  (6E6F6372792D766D0000000N).
+- CDC-ACM: the standard and class requests (line coding kept and given back), the data
+  interface's bulk endpoints; an IN packet once offered is not changed until taken; no
+  zero-length packets (Klipper sends none). A reset of the chip (Klipper's `reset`, FIRMWARE_RESTART
+  with restart_method command) pulls the device out and plugs it in 20 ms later: SEEN, the
+  kernel's "USB disconnect" and a new enumeration, ready in 19 s.
+- The knob LCD (UC1701 on a software SPI bus) takes Klipper's spi_send bytes by its select pin
+  (sim_spi). SEEN: Klipper's status screen (runs/sim/lcd.png). Sovol's own boot picture, which
+  their firmware draws before Klipper starts, is not there with simulated chips.
+- move_count: 948 (mcu) and 1032 (extra_mcu), the numbers Sovol's 7.22 says for this
+  configuration (sim_move_count gained a per-chip table).
+- status's sim-state: usb=off|plugged|configured.
+
+**On CAN** (klipper_sim_can.c.inc, 9 checks): the attachable toolhead board
+(`attach ID klipper-toolhead ... kind=simulated`; attach.rs starts its emulator with sim= in place
+of -kernel): Klipper's CAN framing (docs/CANBUS_protocol.md) - admin 0x3f0/0x3f1, the node id
+assignment, data on node*2+256/257 - and the canbus_uuid from the chip's number hashed as the
+firmware does (the same uuid attach.rs works out). printer_boards.c boards_can_receive() gives a
+simulated chip's frames to it. The engine answers get_canbus_status (no errors, bus active) and
+get_canbus_id (the host checks the uuid at connect; KsHw.canbus_id, appended at the END of KsHw:
+some initializers are positional).
+- cfg.rs (b386b8c): an [mcu NAME] with canbus_uuid does not take a model's one build for all
+  chips (models.json chip_firmware): an SV08 with [mcu toolhead1] did not start at all ('chip
+  "toolhead1": neither on one of the SoC's UARTs nor on USB') - with the toolhead emulated too.
+  describe-all byte-identical (24).
+
+**SEEN, the SV08** (chips=simulated, then the same printer chips=emulated, the same private build
+of HEAD; no speed-ups anywhere - real heating; CPUs 10-14 shared with another job, host load 7-41):
+
+| | simulated | emulated |
+|---|---|---|
+| Klipper ready after start | 98 s | 138 s |
+| G28 | 116 s; ends at (191.2, 165.2, 10.807) | first try (load 32): X's sensorless homing triggered EARLY at X 197 of 355, Klipper's X then 145 mm off; second (load 20): 5 min 51 s, (191.2, 165.2, 10.785) |
+| QUAD_GANTRY_LEVEL (Sovol's macro heats the bed to 65 first) | 0.7275 -> 0.0122 mm, 2 rounds, ~19 min | 0.7275 -> 0.0038 mm, 2 rounds, 44 min (the bed heating at 1/20 the whole time) |
+| first-round probes (36,10 / 36,320 / 346,320 / 346,10) | 1.0769 / 0.6644 / 1.3919 / 0.9063 | 1.0713 / 0.6550 / 1.3825 / 0.8950 |
+| BED_MESH_CALIBRATE 9 x 9, 2 samples | 44 min (load 13-41), 2 retries; mesh 0.0034..0.0147 | 9 min (load ~8), no retries; mesh 0.0013..0.0065 |
+| per point, simulated - emulated | mean +0.0089 mm (-0.0031..+0.0194); sample spread 0.0034 mean / 0.0188 max against 0.0011 / 0.0056 | |
+| square2.gcode via run-test | complete, 112 s; print 26.3 s; layers 16.02 + 16.02 mm, E 32.02; square x 170.19-190.21, y 170.20-190.21 | complete, 115 s; print 26.2 s; 16.02 + 16.02 mm, E 32.02; x 170.19-190.20, y 170.19-190.20 |
+
+The probes' spread (three times the emulated's) was the engine's endstop_query_state next_clock
+fault the Creator 5 job found. With that job's fix (tried here from its uncommitted hunk, in my
+private build only): G28 ends at z 10.811, QUAD_GANTRY_LEVEL 0.7275 -> **0.00375 mm, the emulated's
+exactly**, both samples of a point the same or one step apart, ~16 min. What stays: the simulated
+switch probe reads 0.0065-0.0075 mm higher at every point (1.0778 / 0.6625 / 1.3900 / 0.9016 against
+1.0713 / 0.6550 / 1.3825 / 0.8950) - about four Z microsteps, the same everywhere, so levelling and
+the mesh's shape agree. Not looked into further: a probe on extra_mcu stopping Z on mcu (a two-chip
+trsync); where the simulated chain is ~1.5 ms quicker than the emulated one is the question.
+**The SV08 is on the proven list now** (simchips PROVEN "sovol-sv08": the Hardware dial's
+Simulated sets chips=simulated there). Layers lie at 1.2 / 1.4 both ways: the golden printer's
+z_offset (1.0 in SAVE_CONFIG) with the simulated probe's trigger height - not a chip matter.
+
+Processor time (per cent of one core, /proc, 20-30 s):
+
+| | board | mcu | extra_mcu | load |
+|---|---|---|---|---|
+| idle, simulated | 57 | 2.5 | 2.8 | 17 |
+| idle, emulated | 76 | 3.9 | 4.1 | 32 |
+| printing, simulated | 86 | 3.3 | 3.0 | 18 |
+| printing (heating to it), emulated | 50 | 7.0 | 3.1 | 7 |
+| bed heating at 1/20, emulated | 102 | 0.8 | 0.7 | 8 |
+
+The SV08's chips cost little either way (Sovol's Klipper sleeps between its timers, the chip's
+emulator with it): simulating them saves 2-5 % of a core each. The board is the cost. **For the
+speed job:** this SV08 sat at factor 20, "printer's computer busy", even at rest, with either
+kind of chips (the clock file: busy 1000, board_pct 2000 at host load 8-22); probing (the probe on
+extra_mcu, Z on mcu: a two-chip trsync) is in armed mode besides. That is why a QGL took 19-44
+min and a mesh 9-44 min. Not worked around.
+
+**SEEN, the CAN toolhead** (the same SV08, chips simulated, `attach usb-can` (cana, 500 kbit/s) and
+`attach klipper-toolhead`, first kind=simulated then kind=firmware with the same uid and uuid
+ef7fc2b7df54; can0 brought up by hand: `ip link set can0 up type can bitrate 500000`; a
+[mcu toolhead1] with heater_generic (watermark), fan_generic, manual_stepper, temperature_mcu
+added to printer.cfg before SAVE_CONFIG - the printer's copy is back to its own now):
+canbus_query.py "Found canbus_uuid=ef7fc2b7df54, Application: Klipper"; Klipper ready both
+ways; "Configured MCU 'toolhead1' (1024 moves)" both; its temperature_mcu 36.15 both; the heater
+held at 60 C (watermark, 58-62) both; fan 0.5; manual_stepper 25 mm and back to 5 (simulated:
+3600 steps = 45 mm x 80). Klipper's stats freq 72.58 MHz both ways (adj 72.00). The gs_usb module
+on the SV08 binds the adapter at the start (not tried before).
+
+**Left:**
+- the SV08's ~0.007 mm probe offset (above); the emulated G28's early sensorless X trigger under
+  load (seen once, at host load 32).
+- the U1 (plan, for a job of its own): the transport is done - the heads (AT32F415 on USB)
+  enumerate from their own image with Snapmaker's versioned product string, simchips accepts
+  at32f415 on USB. To model, from Snapmaker's GPL source (~/scribbler-work/firmware/snapmaker-u1/
+  src/u1-klipper/src): stm32/inductance_coil.c (674 lines: inductance_coil_config/_query,
+  query_inductance_coil(_status, _config_info), virtual_gpio_trigger(_with_timer) - the nozzle
+  coil's frequency as a "virtual gpio" an endstop homes on; config_endstop has an extra
+  is_pulse_gpio there - the G28 Z probe), stm32/power_loss_check.c (685 lines: six commands and
+  report_power_loss_status), sensor_sc7a20.c / sensor_lis2dw.c (the heads' accelerometers on SPI1,
+  "No sensor identified" when emulated too), hardware PWM (the Creator 5 job's config_pwm_out /
+  queue_pwm_out / set_pwm_out), the TMC2240s on SPI (sim_spi reaches only accelerometers and the
+  LCD: driver_spi_byte() is the board's). The main chip (at32f403a, Klipper on UART5 at 921600)
+  needs the at32 family on a UART in sim_chip_init, and its USB is Klipper's gs_usb CAN bridge
+  (1d50:606f, class ff, bulk 0x81/0x02; S60klipper reads the version from its product string):
+  a gs_usb device on the "mcu-usb" cable (usb_can.c has the gs_usb protocol) with its frames to
+  CAN2. The gd32h757.bin (hwver 2, mclib_* motor commands) is not the board we emulate. Several
+  hundred lines per module plus tests; proof: u1-stock ready, G28 on the coil, tool changes, the
+  calibrations, a print, simulated vs emulated.
+- the toolhead's `attach ID` list does not say simulated/firmware; the window's unit dialog
+  offers no kind.
+- Regression run: KLIPPER_SIM_TEST 209, PRINTER_BOARDS_TEST 96, USB 59, CAN 9 (committed tree),
+  cargo test core 233 (dbd878f's tree), describe-all identical; the committed tree's arm and
+  aarch64 emulators build. Not run: chip-check, mipsel/riscv64 builds (not touched), Windows/macOS.
