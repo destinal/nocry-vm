@@ -11388,8 +11388,8 @@ This changes every simulated chip's end switches (K1 family, KE, CR-10 SE, SV08,
 | Pro, after (5 runs) | 0.00048 / 0.0 / 0.00051 / 0.00042, range <= 1 Z step; median -0.0052 |
 | Creator 5, after | 0.0013 (one probe -0.0094) |
 | emulated (earlier job) | ~0.001 |
-Re-checked, simulated fixed / simulated before / emulated (golden copies, removed or left off as
-"test - c5reg ..."): KE G28+PROBE - World end position identical in all three; K1C SimpleAF
+Re-checked, simulated fixed / simulated before / emulated (copies of the golden printers, left
+off as "test - c5reg k1c", "... k1c saf", "... ke"): KE G28+PROBE - World end position identical in all three; K1C SimpleAF
 (load cell, not an end switch) PROBE after 4x G28 Z: 0.0697 / 0.0708 mean, emulated 0.0664
 (single run); its sensorless X/Y home World Y 112.806 fixed = emulated, 112.800 before; K1C stock
 prtouch 5x5 mesh means 0.192 / 0.199 / 0.223 (sd 0.006-0.014). CR-10 SE not re-run.
@@ -11425,7 +11425,7 @@ print complete.
 - The plain Creator 5's very first start: "mcu 'eboard': Unable to connect" - OpenCreator's wake
   script (load 40) woke the eBoard only after Klipper gave up; the second start was fine. Right
   after "ready" a G28 can say "Missing dock confirmation for T0..T3" for some seconds (both models).
-- SHAPER_CALIBRATE was done with fast heating off/on irrelevant; flow calibration (pa_action) and
-  FlashForge's stock chip firmware still not tried simulated.
+- Not tried simulated: flow calibration (pa_action), a bed mesh after the fix, FlashForge's stock
+  chip firmware.
 - Committed tree (14e35ee): all four emulators built; engine test 233/233, PRINTER_BOARDS_TEST
   103/103, scribbler_uvc test, cargo test core 237 passed. describe-all and chip-check not run.
