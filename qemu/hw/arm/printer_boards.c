@@ -305,7 +305,7 @@ static const char *kit_wrong(const KitRegion *r, int was, int now, double z, boo
 #define KW_BLOCK_MAX    64
 
 enum { KW_NONE, KW_IDENTIFY_RESPONSE, KW_CLOCK, KW_TRSYNC_STATE, KW_RESET_STEP_CLOCK, KW_QUEUE_STEP,
-       KW_TRSYNC_START, KW_TRSYNC_SET_TIMEOUT, KW_TRSYNC_TRIGGER, KW_CONFIG, KW_SHUTDOWN };
+       KW_TRSYNC_START, KW_TRSYNC_SET_TIMEOUT, KW_TRSYNC_TRIGGER, KW_CONFIG, KW_SHUTDOWN, KW_FINALIZE_CONFIG };
 enum { KW_OID, KW_A, KW_B, KW_C };      /* where in a message the arguments that matter are */
 
 typedef struct KwFormat {
@@ -352,6 +352,7 @@ typedef struct KWatch {
     int64_t pressed_until;              /* the machine's time until which this chip finds the board late (ScribblerClock.pressed) */
     int trs_renewals[KW_OIDS];          /* each trsync's set_timeouts since its start ... */
     int64_t trs_lead_most[KW_OIDS];     /* ... and the most time one after the first came with: about the span Klipper gives */
+    int64_t config_until;               /* Klipper configures the chip (from its dictionary to KW_CONFIG_NS after finalize_config) until then */
 } KWatch;
 
 static int kw_vlq(const uint8_t *p, int n, int *i, int64_t *v)
@@ -406,6 +407,7 @@ static void kw_format(KWatch *k, bool to_chip, int id, const char *f)
         { "trsync_trigger", KW_TRSYNC_TRIGGER, { "oid" } },
         { "config", KW_CONFIG, { NULL, "move_count" } },
         { "shutdown", KW_SHUTDOWN, { NULL, "clock" } },
+        { "finalize_config", KW_FINALIZE_CONFIG, { NULL } },
     };
     KwFormat *m;
     const char *p = f, *sp;
@@ -557,6 +559,16 @@ static int kw_moves(KWatch *k, int64_t ns, int64_t *free_in)
 #define KW_LEAD_GUARD       (40 * 1000000LL)
 #define KW_PRESS_NS         1000000000LL
 #define KW_TRS_TIGHT_PM     600
+/*
+ * Klipper's start-up with a chip - its dictionary asked for, the configuration sent, the clocks
+ * first synchronised - is as time-critical as a move: commands sent then for a time reckoned from
+ * a clock estimate made by a board starved of the host arrive in the chip's past (a U1 at host
+ * load 30-70, with or without this watch: "MCU 'mcu' error during config: Timer too close", the
+ * time 150-260 ms gone).  So from the dictionary until KW_CONFIG_NS after finalize_config the
+ * chip counts as moving (ScribblerClock.moving: the board's watch slows a board short of the
+ * host's CPU by what it lacks).
+ */
+#define KW_CONFIG_NS        5000000000LL
 
 /*
  * A homing's renewal missing (kw_tick()): a deadline with less left than KW_TRS_URGENT_PM of the
@@ -659,6 +671,9 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
         break;
     case KW_CONFIG:
         k->mv_room = a;
+        break;
+    case KW_FINALIZE_CONFIG:
+        k->config_until = ns + KW_CONFIG_NS;
         break;
     case KW_SHUTDOWN:
         if (k->trace) {
@@ -5584,6 +5599,7 @@ static void kw_dictionary(BoardState *s)
     qobject_unref(d);
     if (k->known) {
         qatomic_or(&cpu_clock_shared()->klipper, 1 << s->chip);
+        k->config_until = INT64_MAX;    /* configuring: to finalize_config (KW_CONFIG_NS) */
     }
 }
 
@@ -5815,7 +5831,8 @@ static void kw_tick(void *opaque)
         }
     }
     /* for the board's watch: whether something moves here, whether the board is late (kw_lead()) */
-    moving = kw_step_ahead(&s->kw, now) > 0 || (s->w && (qatomic_read(&s->w->slow) & SLOW_ACCEL_ON(s->chip)));
+    moving = kw_step_ahead(&s->kw, now) > 0 || (s->w && (qatomic_read(&s->w->slow) & SLOW_ACCEL_ON(s->chip))) ||
+             s->kw.config_until > now;
     pressed = s->kw.pressed_until > now;
     if (moving != s->kw_moving) {
         s->kw_moving = moving;
