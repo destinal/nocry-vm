@@ -246,6 +246,29 @@ static bool sim_c5_stage_open(SimChip *c)
     return c->mcu->n32 && n32_line_open(c->mcu);
 }
 
+/*
+ * The firmware's "reset" command on an N32: as both firmware sets do it, the eBoard's and the
+ * heaterBoard's first leave 0x1234 in the backup domain's data register 1 (their boot stage then
+ * starts the program at once); then the chip resets - its peripherals as after a reset, and the
+ * levelBoard's boot stage has the line again, "Ready" until the printer says 'A' (n32g4xx.c).
+ * Until 2026-12-04 the simulated chip only started again by itself: a FIRMWARE_RESTART found
+ * no boot stage on the levelBoard.
+ */
+static void sim_c5_reset_command(SimChip *c)
+{
+    BoardState *s = c->board;
+    int family = s->d->family[s->chip];
+    uint32_t flag = cpu_to_le32(0x1234);
+
+    if (!c->mcu->n32 || s->d->no_boot_stage[s->chip]) {
+        return;
+    }
+    if (family == GD32_N32G455) {
+        address_space_write(CPU(c->mcu->armv7m.cpu)->as, 0x40006c04, MEMTXATTRS_UNSPECIFIED, &flag, 4);
+    }
+    n32_reset(c->mcu);
+}
+
 static void sim_c5_init(SimChip *c, KsHw *hw)
 {
     BoardState *s = c->board;

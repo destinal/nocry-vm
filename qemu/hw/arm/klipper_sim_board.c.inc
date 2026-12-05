@@ -381,6 +381,7 @@ static void sim_restart_now(void *opaque)
         }
     }
     memset(c->driven, 0, sizeof(c->driven));
+    c->stage = sim_c5_stage_open(c);    /* an N32's boot stage that has the line again after the reset: until it jumps */
     c->t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     c->last_run = c->t0;
     ksim_restart(c->k, 0);
@@ -399,6 +400,17 @@ static void sim_restart(void *opaque)
     SimChip *c = opaque;
 
     timer_mod(c->restart_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+static void sim_c5_reset_command(SimChip *c);
+
+/* the firmware's "reset" command: the chip resets itself (an N32 as its firmware does it, klipper_sim_c5_board.c.inc) */
+static void sim_reset_command(void *opaque)
+{
+    SimChip *c = opaque;
+
+    sim_c5_reset_command(c);
+    sim_restart(c);
 }
 
 static void sim_rx(void *board, const uint8_t *buf, int size)
@@ -513,7 +525,7 @@ static void sim_chip_init(BoardState *s)
 {
     static const KsHw hw = {
         .send = sim_send, .wake_at = sim_wake_at, .pin_out = sim_pin_out, .pin_input = sim_pin_input, .pin_in = sim_pin_in,
-        .adc = sim_adc, .tmc = sim_tmc, .spi = sim_spi, .gauge = sim_gauge, .leds = sim_leds, .restart = sim_restart, .say = sim_say,
+        .adc = sim_adc, .tmc = sim_tmc, .spi = sim_spi, .gauge = sim_gauge, .leds = sim_leds, .restart = sim_reset_command, .say = sim_say,
     };
     SimChip *c = g_new0(SimChip, 1);
     const char *name = s->d->mcu_name[s->chip];
