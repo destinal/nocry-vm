@@ -141,7 +141,9 @@ pub fn attach(m: &mut Machine, what: &str, words: &[&str], say: &dyn Fn(&str)) -
     let option = |key: &str| words.iter().find_map(|a| a.strip_prefix(key).and_then(|v| v.strip_prefix('=')));
     const KNOWN: &[&str] = &["on", "x_offset", "y_offset", "z", "spread", "drift", "name"];
     for w in words {
-        if !matches!(*w, "replace" | "also") && !KNOWN.iter().any(|k| w.starts_with(&format!("{k}="))) {
+        // (kind=: how an eddy probe's own chip runs - attach_eddy())
+        let eddy_kind = text(&t, "kind") == "eddy" && w.starts_with("kind=");
+        if !matches!(*w, "replace" | "also") && !eddy_kind && !KNOWN.iter().any(|k| w.starts_with(&format!("{k}="))) {
             bail!("\"{w}\"? a probe takes on=PORT|PIN[,PIN] x_offset= y_offset= z= spread= drift= name= and replace or also");
         }
     }
@@ -282,7 +284,9 @@ pub fn eddy_serial(n: usize) -> String {
     format!("E6614104032B00{:02X}", n)
 }
 
-/// An eddy probe that is a chip of its own: on the USB socket, no pins; x_offset= y_offset= z= (the coil over the nozzle's tip) name= replace also.
+/// An eddy probe that is a chip of its own: on the USB socket, no pins; x_offset= y_offset= z= (the coil over the nozzle's tip) name= replace also;
+/// kind=firmware|simulated: its chip runs the firmware in an emulated RP2040, or is our model of it (simchips.rs) - not given: as the
+/// printer's `chips` setting says.
 fn attach_eddy(m: &mut Machine, what: &str, t: &Value, mut probes: Vec<Value>, words: &[&str], say: &dyn Fn(&str)) -> Result<Value> {
     fn word<'a>(words: &[&'a str], key: &str) -> Option<&'a str> {
         words.iter().find_map(|a| a.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
@@ -303,6 +307,17 @@ fn attach_eddy(m: &mut Machine, what: &str, t: &Value, mut probes: Vec<Value>, w
     let x = number("x_offset", num(&t["offset"], "x", 0.0), -100.0, 100.0)?;
     let y = number("y_offset", num(&t["offset"], "y", 0.0), -100.0, 100.0)?;
     let z = number("z", num(t, "z", 2.5), 0.5, 10.0)?;
+    // how its chip runs (the type's "kinds"; "firmware" alone where it has none)
+    let kinds: Vec<&str> = t["kinds"].as_array().map(|k| k.iter().filter_map(Value::as_str).collect()).unwrap_or_else(|| vec!["firmware"]);
+    let kind = match option("kind") {
+        None => None,
+        Some("firmware" | "emulated") => Some("firmware"),
+        Some("simulated" | "sim") => Some(crate::simchips::SIMULATED),
+        Some(k) => bail!("kind={k}: {} runs as {}", text(t, "name"), kinds.join(" or ")),
+    };
+    if let Some(k) = kind.filter(|k| !kinds.contains(k)) {
+        bail!("kind={k}: {} runs as {} so far", text(t, "name"), kinds.join(" or "));
+    }
     let taken = |n: &str| probes.iter().any(|p| text(p, "name") == n) || crate::attach::name_taken(m, n);
     let name = match option("name") {
         Some(n) => { name_ok(n, &taken)?; n.to_string() }
@@ -311,6 +326,9 @@ fn attach_eddy(m: &mut Machine, what: &str, t: &Value, mut probes: Vec<Value>, w
     let mut p = json!({"name": name, "type": what, "on": "usb", "pins": [], "x_offset": x, "y_offset": y, "z": z,
                        "seed": 1 + probes.len() as u64 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) % 100000)});
     p["chip"] = json!(eddy_chip(&[probes.clone(), vec![p.clone()]].concat(), &p));
+    if let Some(k) = kind {
+        p["kind"] = json!(k);
+    }
     probes.push(p.clone());
     crate::attach::store_probes(m, probes)?;
     say(&format!("{name}: {}, on the printer's USB socket as Klipper's [mcu {}], {x} / {y} mm from the nozzle, the coil {z} mm over the nozzle's tip{}",
@@ -362,6 +380,9 @@ pub fn fit(m: &Machine, desc: &mut Value) {
             let n = mcus.len();
             mcus.push(json!({"name": text(p, "chip"), "family": "rp2040", "firmware": firmware.display().to_string(),
                              "serial": format!("/dev/serial/by-id/usb-Klipper_rp2040_{}-if00", eddy_serial(n)), "attached": text(p, "name")}));
+            if p["kind"].is_string() {
+                mcus[n]["kind"] = p["kind"].clone();    // how its chip runs, set at attach (runner.rs: in place of the chips setting)
+            }
             list.push(json!({"name": text(p, "name"), "kind": "eddy", "chip": n, "off": [num(p, "x_offset", 0.0), num(p, "y_offset", 0.0)],
                              "z": num(p, "z", 2.5), "seed": p["seed"]}));
             continue;

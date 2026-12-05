@@ -73,7 +73,7 @@
            "config_more": ["# Tap: probe with the nozzle at or below 150 C (activate_gcode checks it in Voron's config)"],
            "about": "An optical switch that trips when the nozzle, pressed onto the bed, has pushed the tool head up by its pre-travel: z= is below zero (-0.3 mm by default). No X/Y offset."},
    "btt-eddy-duo": {"name": "BTT Eddy Duo / Eddy Coil (LDC1612 on I2C)", "not_built": "the LDC1612 model and the Klipper board to carry it are the next step (see HANDOFF, bed probes)"},
-   "btt-eddy": {"name": "BTT Eddy (USB, RP2040)", "kind": "eddy", "section": "btt_eddy", "z": 2.5, "offset": {"x": -23.0, "y": 0.0},
+   "btt-eddy": {"name": "BTT Eddy (USB, RP2040)", "kind": "eddy", "kinds": ["firmware", "simulated"], "section": "btt_eddy", "z": 2.5, "offset": {"x": -23.0, "y": 0.0},
                 "firmware": {"dir": "btt-eddy", "file": "btteddy-cd3792bb.uf2", "what": "SimpleAF's btteddy.uf2 (pellcorp/kalico fw/K1: Kalico with eddy-ng, BTT's build options)"},
                 "needs": "Klipper with [probe_eddy_current] (Kalico under SimpleAF: installer.sh --install btteddy, or eddyng), cdc_acm in the printer's kernel (the K1 family has it); the printer.cfg lines below go into SimpleAF's btteddy.cfg / eddyng.cfg",
                 "about": "BIGTREETECH's eddy-current probe on USB: its own RP2040 running Klipper, a TI LDC1612 reading a coil over the bed on its I2C (i2c0f), a thermistor on gpio26. Plugged into the printer's USB socket; the coil sits z= mm over the nozzle's tip (BTT: 2-3), offsets default to SimpleAF's Default K1 mount (x -23, y 0)."},

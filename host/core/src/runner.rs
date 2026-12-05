@@ -1093,7 +1093,12 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         let flash = chip_flash(&board, &m.dir, c);
         let kernel = flash.as_ref().filter(|f| f.file.is_file()).map(|f| f.file.clone()).unwrap_or(kernel);
         let mut cmd = emulator("qemu-system-arm", run)?;
-        cmd.args(chip_args_with(&board, &m.meta["settings"], c, &kernel, ends, flash.as_ref()))
+        // an attached chip whose attachment says how it runs (probes.rs: an Eddy's kind=): that, whatever the chips setting
+        let mut settings = m.meta["settings"].clone();
+        if let Some(kind) = desc["mcus"].as_array().into_iter().flatten().find(|d| d["name"] == c.name.as_str() && d["attached"].is_string()).and_then(|d| d["kind"].as_str()) {
+            settings[format!("chip.{}", c.name)] = serde_json::json!(if kind == crate::simchips::SIMULATED { crate::simchips::SIMULATED } else { crate::simchips::EMULATED });
+        }
+        cmd.args(chip_args_with(&board, &settings, c, &kernel, ends, flash.as_ref()))
             .args(crate::attach::chip_args(m, &c.name, ends))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
             .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
