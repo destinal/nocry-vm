@@ -1,13 +1,14 @@
 {
   "id": "k1c-stock",
   "title": "Stock K1C (or K1 SE): first-start pages and self-check",
-  "about": "A new K1C (with --model k1-se: a K1 SE, whose screen app has the same pages in the same places) from Creality's firmware, taken through its first-start pages on the screen (English, the shipping screws, welcome, the privacy policy, network skipped, time zone, cloud) and its whole self-check, to the home screen with Klipper ready. The taps are checked against what the screen app writes in its own log (display-server.log on the printer), never against pictures of its screens. Input shaping ends in key:2000 (Move queue overflow) on every emulated K1C (and K1 SE), as on the hand-made golden printer: the recipe answers that box with Restart, as a person would. Not for the K1 Max: its input shaping passes, auto leveling follows, and then its AI (camera) item never ends, as no camera is emulated.",
+  "about": "A new K1C (with --model k1-se: a K1 SE, whose screen app has the same pages in the same places) from Creality's firmware, taken through its first-start pages on the screen (English, the shipping screws, welcome, the privacy policy, network skipped, time zone, cloud) and its whole self-check, to the home screen with Klipper ready. The taps are checked against what the screen app writes in its own log (display-server.log on the printer), never against pictures of its screens. Input shaping completes now (it ended in key:2000, Move queue overflow, on emulated K1Cs before the chips' line rate was right; such a box is still answered with Restart, as a person would), and auto levelling follows it: the recipe waits for its result ('check the autolevel completed') before answering 'Self-check completed'. Not for the K1 Max: its input shaping passes, auto leveling follows, and then its AI (camera) item never ends, as no camera is emulated.",
   "models": ["k1c", "k1-se"],
   "firmware": ["CR4CU220812S11_*1.3.3.5*", "CR4CU220812S11_*1.3.3.46*"],
   "from": {"new": {"adb": true, "shell": true}},
   "settings": {"network": "ethernet"},
   "logs": {"screen": "/usr/data/creality/userdata/log/display-server.log"},
   "screen": [800, 480],
+  "params": {"autolevel": {"default": "not run", "about": "(set by the run: the auto levelling's result; it runs only after a completed input shaping)"}},
   "steps": [
     {"start": true, "say": "switch it on (the first start: a few minutes to the language page)"},
     {"wait_log": "screen", "match": "load the changelanguage", "timeout": "30m", "say": "wait for the language page"},
@@ -26,6 +27,7 @@
     {"wait_log": "screen", "match": "check the hotend (completed|fail)", "timeout": "15m", "say": "self-check: nozzle heating", "capture": "hotend"},
     {"wait_log": "screen", "match": "check the bed (completed|fail)", "timeout": "20m", "say": "self-check: bed heating", "capture": "bed"},
     {"wait_log": "screen", "match": "check the ringing (\\w+)", "timeout": "45m", "say": "self-check: fans, then input shaping (measured with the accelerometer)", "capture": "shaping"},
+    {"wait_log": "screen", "match": "check the autolevel (completed|fail)", "timeout": "40m", "say": "self-check: auto levelling (after a completed input shaping; 'Self-check completed' comes after it)", "capture": "autolevel", "when": {"log": "screen", "match": "check the ringing completed", "within": "5s", "back": 2}},
     {"tap": [734, 140], "say": "the error box (key:2000 on an emulated K1C): Ok", "when": {"log": "screen", "match": "Errormsgbox create success", "within": "30s", "back": 300}, "expect": {"log": "screen", "match": "ui_event_msgbtn1"}},
     {"tap": [291, 328], "say": "the warning: Restart (Klipper)", "when": {"log": "screen", "match": "key:20[0-9][0-9]", "within": "15s"}, "expect": {"log": "screen", "match": "don't upload and restart"}},
     {"wait_log": "screen", "match": "klipper connect success", "timeout": "5m", "say": "Klipper back", "optional": true, "when": {"log": "screen", "match": "don't upload and restart", "within": "5s", "back": 20}},
@@ -39,6 +41,6 @@
   ],
   "result": {
     "snapshot": "${model}-stock",
-    "note": "Stock ${model_name} (firmware ${firmware}) after the first-start pages (English, screws, welcome, privacy, network skipped, time zone, cloud) and the self-check (nozzle: ${hotend}, bed: ${bed}, input shaping: ${shaping} - on an emulated K1C or K1 SE it ends in key:2000, answered with Restart; then 'Self-check completed'; an update offer cancelled). Home screen, Klipper ready. Ethernet, adb (nocry-adbd), shell=on. No Moonraker on stock: scribbler wait uses adb. Took ${took} by the recipe."
+    "note": "Stock ${model_name} (firmware ${firmware}) after the first-start pages (English, screws, welcome, privacy, network skipped, time zone, cloud) and the self-check (nozzle: ${hotend}, bed: ${bed}, input shaping: ${shaping}, auto levelling: ${autolevel}; then 'Self-check completed'; an update offer cancelled). Home screen, Klipper ready. Ethernet, adb (nocry-adbd), shell=on. No Moonraker on stock: scribbler wait uses adb. Took ${took} by the recipe."
   }
 }
