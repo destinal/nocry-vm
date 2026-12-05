@@ -139,6 +139,17 @@ impl<'a> Fs<'a> {
             .collect()
     }
 
+    /// A file's (or directory's) modification time, seconds since 1970; None when it is not there.
+    pub fn mtime(&self, path: &str) -> Option<u32> {
+        if !by_debugfs() {
+            return self.reader().ok()?.stat_path(path).ok().map(|st| st.mtime);
+        }
+        // debugfs' stat: "mtime: 0x5e5ba4a0 -- ..."
+        let text = String::from_utf8_lossy(&self.run(&format!("stat {path}"), false).ok()?).to_string();
+        let hex = text.lines().find_map(|l| l.trim().strip_prefix("mtime:"))?.split_whitespace().next()?.trim_start_matches("0x").split(':').next()?.to_string();
+        u32::from_str_radix(&hex, 16).ok()
+    }
+
     /// A file's contents; empty when it is not there (or is not a file).
     pub fn read(&self, path: &str) -> Vec<u8> {
         if !by_debugfs() {
@@ -271,6 +282,7 @@ impl<'a> Fs<'a> {
                     ["sif", path, "mode", mode] => fs.set_mode(&at(path), (u32::from_str_radix(mode, 8).map_err(|_| anyhow::anyhow!("not a mode in: {line}"))? & 0o7777) as u16),
                     ["sif", path, "uid", uid] => fs.set_owner(&at(path), Some(number(uid)?), None),
                     ["sif", path, "gid", gid] => fs.set_owner(&at(path), None, Some(number(gid)?)),
+                    ["sif", path, "mtime", t] => fs.set_times(&at(path), None, Some(number(t)?)),
                     ["rm", path] | ["unlink", path] => fs.remove(&at(path)).or_else(|e| if e.kind == NotFound { Ok(()) } else { Err(e) }),
                     ["rmdir", path] => fs.rmdir(&at(path)).or_else(|e| if e.kind == NotFound { Ok(()) } else { Err(e) }),
                     ["mkdir", path] => fs.mkdir(&at(path), 0o755, 0, 0).map(drop).or_else(|e| if e.kind == Exists { Ok(()) } else { Err(e) }),

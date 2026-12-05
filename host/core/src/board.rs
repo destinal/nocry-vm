@@ -414,11 +414,11 @@ impl Board {
         self.v["usb"]["composite_gap_ms"].as_u64()
     }
 
-    /// EXPERIMENTAL ("usb": {"composite_firmware": "simpleaf"}): the firmware flavour that device
-    /// needs on this board (the stock firmware's camera service wants the board's hub: composite.rs'
-    /// `check_firmware`). None: any.
-    pub fn usb_composite_firmware(&self) -> Option<&str> {
-        self.v["usb"]["composite_firmware"].as_str()
+    /// EXPERIMENTAL ("usb": {"composite_stock_camera": "udev-rule"}): the stock firmware's camera
+    /// service wants a camera behind the board's hub, so that device brings a udev rule of ours
+    /// into the printer's system (composite.rs' `sync_udev`). None: nothing needed.
+    pub fn usb_composite_stock_camera(&self) -> Option<&str> {
+        self.v["usb"]["composite_stock_camera"].as_str()
     }
 
     /// Machine options that name a file in the printer's directory: (option, file).

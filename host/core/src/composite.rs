@@ -11,14 +11,15 @@
 //! bulk-only transport), so nothing periodic is queued and the interrupt stays masked.
 //!
 //! Less faithful than the printer: the guest sees one device ("Integrated Camera" with a card
-//! reader, the camera's 1d6b:0102, at 1-1) instead of a hub with a camera and sticks. A stick plugged in is a
+//! reader, with the camera's id - the Creator 5 camera's 05a3:9230, else 1d6b:0102 -, at 1-1) instead of a hub with a camera and sticks. A stick plugged in is a
 //! card put into the reader - one at a time (the reader has one slot) - and the whole device is
 //! then unplugged and plugged in again (`replug`), so the guest's kernel probes the disk as it does
 //! a new stick's; the camera is gone for that moment. Only on boards that list it (boards.json "usb":
 //! {"composite": [functions]}); refused at the start when something else would need that bus
 //! (the ethernet adapter of network=ethernet, a hardware mod's or this computer's USB device).
-//! On the K1 family and the Nebula Pad only under SimpleAF (`check_firmware`: Creality's stock
-//! camera service wants the camera behind the board's hub), and re-plugged at once (`replug`).
+//! On the K1 family and the Nebula Pad re-plugged at once (`replug`); on their stock firmware a
+//! udev rule of ours goes into the printer's system while it is on (`sync_udev`: Creality's
+//! camera service wants the camera behind the board's hub).
 //!
 //! To take it out: this file, its `mod` line, the hooks marked "composite" in usb.rs,
 //! webcam.rs, runner.rs and machine.rs, the tweak in tweaks.json, boards.json's "composite"
@@ -63,26 +64,117 @@ pub fn check_setting(board: Option<&Board>, v: &Value) -> Result<Value> {
     }
 }
 
-/// Refuses usb_composite=on where the printer's firmware needs the board's hub for its camera
-/// (boards.json "usb": {"composite_firmware": "simpleaf"}: the K1 family, the Nebula Pad).
-/// Creality's stock firmware starts its camera service (auto_uvc.sh: cam_app, the identity in
-/// /tmp/.cam_version, the web camera) from a udev rule that matches only a camera behind the
-/// board's hub (ID_PATH ...otg_new-usb-0:1.*, i.e. 1-1.N); the composite device is 1-1, so the
-/// rule never fires (seen on a K1C: no /dev/v4l/by-id/main-video-*, no cam_app). SimpleAF runs
-/// its own streamer, which takes the camera wherever it is. The firmware's flavour is read from
-/// the printer's configuration as tweaks.rs reads it (SimpleAF's start_end.cfg or its heat soak pin).
-pub fn check_firmware(m: &Machine, value: &Value) -> Result<()> {
-    let Some(need) = m.board().ok().and_then(|b| b.usb_composite_firmware().map(str::to_string)) else { return Ok(()) };
-    if !setting_on(value) || need != "simpleaf" {
-        return Ok(());
-    }
+/// SimpleAF on the printer, read from its configuration as tweaks.rs reads it (SimpleAF's
+/// start_end.cfg or its heat soak pin in printer_data/config).
+fn simpleaf(m: &Machine) -> bool {
     let (files, own) = m.read_config();
-    if own && (files.contains_key("start_end.cfg") || files.values().any(|t| t.contains("Bed_Warp_Stabilisation"))) {
+    own && (files.contains_key("start_end.cfg") || files.values().any(|t| t.contains("Bed_Warp_Stabilisation")))
+}
+
+/// Our udev rule, in the printer's system while usb_composite is on (boards.json "usb":
+/// {"composite_stock_camera": "udev-rule"}: the K1 family, the Nebula Pad) and the printer runs
+/// Creality's stock firmware. Its camera service (auto_uvc.sh: cam_app, the identity in
+/// /tmp/.cam_version, the web camera on :8080) is started by Creality's
+/// /etc/udev/rules.d/60-persistent-v4l.rules, which matches only a camera behind the board's hub
+/// (K1: ID_PATH ...otg_new-usb-0:1.*; KE: ...0:1.1:1.0 and 0:1.2:1.0 - i.e. 1-1.N); the composite
+/// device is 1-1 (ID_PATH ...usb-0:1:1.0), so without ours the stock camera never starts (seen on
+/// a K1C). Ours does for 1-1 what theirs does for 1-1.N, beside theirs (theirs is never edited):
+/// the main-video link and auto_uvc.sh at add and at remove. It goes into rootfs_data's overlay
+/// upper (/upper/etc/udev/rules.d) as ingenic.rs puts our services there, written while the printer
+/// is off: a factory reset (wipe_data empties the upper) removes it as it removes the printer's
+/// own changes. Under SimpleAF none: its own ustreamer takes the camera wherever it is, and
+/// Creality's service would fight it for the camera.
+pub const UDEV_RULE: &str = "/upper/etc/udev/rules.d/61-scribbler-composite-camera.rules";
+const UDEV_TEXT: &str = "# scribbler (usb_composite, EXPERIMENTAL; written by scribbler, removed when the setting goes off):
+# the emulator's camera and USB socket are one device at 1-1 instead of a camera behind the board's
+# hub at 1-1.N; this does for it what Creality's 60-persistent-v4l.rules does for a camera behind the hub.
+ACTION==\"remove\", GOTO=\"scribbler_composite_remove\"
+SUBSYSTEM!=\"video4linux\", GOTO=\"scribbler_composite_end\"
+ENV{MAJOR}==\"\", GOTO=\"scribbler_composite_end\"
+IMPORT{builtin}=\"path_id\"
+ENV{ID_PATH}==\"platform-13500000.otg_new-usb-0:1:1.0\", KERNEL==\"video*\", ENV{MDEV}=\"main-video-$env{MINOR}\", SYMLINK+=\"v4l/by-id/main-video-$env{MINOR}\", RUN+=\"/usr/bin/auto_uvc.sh main-video-$env{MINOR}\"
+GOTO=\"scribbler_composite_end\"
+LABEL=\"scribbler_composite_remove\"
+SUBSYSTEM!=\"video4linux\", GOTO=\"scribbler_composite_end\"
+ENV{DEVPATH}==\"/devices/platform/ahb2/13500000.otg_new/usb1/1-1/1-1:1.0*\", KERNEL==\"video*\", ENV{MDEV}=\"main-video-$env{MINOR}\", RUN+=\"/usr/bin/auto_uvc.sh main-video-$env{MINOR}\"
+LABEL=\"scribbler_composite_end\"
+";
+/// In the printer's folder while our rule is in its system: the directories we made for it (taken
+/// away again with it, when empty), so that turning the setting off leaves rootfs_data as it was.
+const UDEV_RECORD: &str = "usb-composite-udev.json";
+
+/// Puts our udev rule into the printer's system or takes it out, as the setting and the firmware
+/// say (`UDEV_RULE`). Only while its storage is not in use: by `after_set` on a printer that is off,
+/// and by the run before it starts the board's emulator. Nothing on boards that need no rule, nor
+/// when there is nothing to do.
+pub fn sync_udev(m: &Machine, say: &dyn Fn(&str)) -> Result<()> {
+    let Ok(board) = m.board() else { return Ok(()) };
+    if board.usb_composite_stock_camera() != Some("udev-rule") {
         return Ok(());
     }
-    bail!("usb_composite: not on Creality's stock firmware - its camera service only starts a camera behind the board's hub \
-           (1-1.N); with usb_composite the stock camera would not start. It is for SimpleAF, whose own streamer takes the camera \
-           wherever it is (EXPERIMENTAL)")
+    let record = m.dir.join(UDEV_RECORD);
+    let want = setting_on(&m.meta["settings"][KEY]) && !simpleaf(m);
+    if !want && !record.exists() {
+        return Ok(());
+    }
+    let image = m.image();
+    let part = board.overlay_partition();
+    let Some(fs) = crate::disk::Fs::open(&image, part) else { bail!("usb_composite: the image has no partition {part}") };
+    let there = |p: &str| p.rsplit_once('/').is_some_and(|(d, n)| fs.list(if d.is_empty() { "/" } else { d }).iter().any(|e| e.name == n));
+    if want {
+        if fs.read(UDEV_RULE) == UDEV_TEXT.as_bytes() && record.exists() {
+            return Ok(());
+        }
+        if !there("/upper/etc") {
+            // (a printer never started has a blank rootfs_data: the firmware formats it at its first start)
+            say("usb_composite: the printer's rootfs_data has no system changes yet - start it once without usb_composite, then turn it on");
+            bail!("usb_composite: no /upper/etc on rootfs_data to put the camera's udev rule into");
+        }
+        let made: Vec<&str> = ["/upper/etc/udev", "/upper/etc/udev/rules.d"].into_iter().filter(|d| !there(d)).collect();
+        let before: Vec<String> = std::fs::read(&record).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["made"].as_array().map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_string)).collect())).unwrap_or_default();
+        // the directory that gains an entry keeps its time as it was before (put back at removal)
+        let touched = made.first().map(|d| d.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()).unwrap_or_else(|| "/upper/etc/udev/rules.d".to_string());
+        let old: Value = std::fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        let times = if old["times"].is_object() { old["times"].clone() } else { json!({ &touched: fs.mtime(&touched) }) };
+        let made: Vec<String> = before.into_iter().chain(made.into_iter().map(str::to_string)).collect();
+        std::fs::write(&record, serde_json::to_vec_pretty(&json!({"rule": UDEV_RULE, "made": made, "times": times}))?)?;
+        fs.mkdirs("/upper/etc/udev/rules.d")?;
+        let tmp = std::env::temp_dir().join(format!("scribbler-composite-udev-{}", std::process::id()));
+        std::fs::write(&tmp, UDEV_TEXT)?;
+        let r = fs.write(UDEV_RULE, &tmp);
+        let _ = std::fs::remove_file(&tmp);
+        r?;
+        fs.script(&[format!("sif {UDEV_RULE} mode 0100644"), format!("sif {UDEV_RULE} uid 0"), format!("sif {UDEV_RULE} gid 0")])?;
+        if fs.read(UDEV_RULE) != UDEV_TEXT.as_bytes() {
+            bail!("usb_composite: could not put the camera's udev rule into the printer's system");
+        }
+        say(&format!("usb_composite: a udev rule of scribbler's own put into the printer's system ({}), so that Creality's camera \
+                      service takes the camera at 1-1 (less faithful; removed when usb_composite goes off)", UDEV_RULE.trim_start_matches("/upper")));
+    } else {
+        let old: Value = std::fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        let made: Vec<String> = old["made"].as_array().map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let mut script = vec![format!("rm {UDEV_RULE}")];
+        // the directories we made, deepest first, while empty; then the time of the one that had gained an entry
+        script.extend(made.iter().rev().map(|d| format!("rmdir {d}")));
+        script.extend(old["times"].as_object().into_iter().flatten().filter_map(|(d, t)| t.as_u64().map(|t| format!("sif {d} mtime {t}"))));
+        for line in script {
+            if let Err(e) = fs.script(&[line.clone()]) {
+                say(&format!("usb_composite: {line}: {e:#} (left as it is)"));
+            }
+        }
+        std::fs::remove_file(&record)?;
+        say(&format!("usb_composite: scribbler's udev rule taken out of the printer's system again ({})", UDEV_RULE.trim_start_matches("/upper")));
+    }
+    Ok(())
+}
+
+/// After the setting changed: the udev rule follows at once when the printer is off, else at its next start.
+pub fn after_set(m: &Machine) -> Result<()> {
+    if m.running() {
+        return Ok(()); // (the run puts it right before the next start)
+    }
+    sync_udev(m, &|l| eprintln!("{l}"))
 }
 
 /// The composite's functions on this printer now, where the setting is on and its board has one.
@@ -108,8 +200,6 @@ pub fn device_id(m: &Machine) -> String {
 /// None where it is not on.
 pub fn start(m: &Machine, board: &Board, say: &dyn Fn(&str)) -> Result<Option<(String, Vec<String>)>> {
     let Some(funcs) = functions(m, board) else { return Ok(None) };
-    // (the firmware may have changed since the setting was made: refused then, with the reason)
-    check_firmware(m, &json!("on")).map_err(|e| anyhow!("{e:#} - scribbler set ID usb_composite=off"))?;
     let bus = board.usb_stick().unwrap_or_default();
     let mut d = format!("scribbler-composite,bus={bus},port=1,serial={SERIAL}");
     let mut fs = Vec::new();
@@ -282,13 +372,13 @@ mod tests {
             assert!(check_setting(Some(&board), &json!("on")).is_ok());
         }
         assert!(check_setting(Board::by_id("t113").as_ref(), &json!("on")).is_err());
-        // the X2000E boards: re-plugged at once, and only under SimpleAF; the Creator 5 as it was
+        // the X2000E boards: re-plugged at once, the stock camera's udev rule; the Creator 5 as it was
         for b in ["k1", "nebula"] {
             let board = Board::by_id(b).unwrap();
-            assert_eq!((board.usb_composite_gap_ms(), board.usb_composite_firmware()), (Some(0), Some("simpleaf")), "{b}");
+            assert_eq!((board.usb_composite_gap_ms(), board.usb_composite_stock_camera()), (Some(0), Some("udev-rule")), "{b}");
         }
         let c5 = Board::by_id("creator5").unwrap();
-        assert_eq!((c5.usb_composite_gap_ms(), c5.usb_composite_firmware()), (None, None));
+        assert_eq!((c5.usb_composite_gap_ms(), c5.usb_composite_stock_camera()), (None, None));
         let args = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
         let k1 = Board::by_id("k1").unwrap();
         let ok = args(&["-M", "k1,usb=on,usb-hub=none", "-device", "scribbler-composite,bus=usb-bus.0,port=1", "-device", "x2000-wifi,bus=other"]);

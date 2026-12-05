@@ -1318,9 +1318,9 @@ impl Machine {
                 self.meta["settings"][k] = v.clone();
             } else if k == crate::composite::KEY {
                 // (composite: EXPERIMENTAL) camera and sticks as one bulk-only USB device, no hub; from the next start
-                let on = crate::composite::check_setting(self.board().ok().as_ref(), v)?;
-                crate::composite::check_firmware(self, &on)?;
-                self.meta["settings"][k] = on;
+                self.meta["settings"][k] = crate::composite::check_setting(self.board().ok().as_ref(), v)?;
+                // (on the stock firmware of the K1 family and the Nebula Pad: our camera udev rule in or out, at once when off)
+                crate::composite::after_set(self)?;
             } else if k == "sound" {
                 // the printer's buzzer on this computer's sound card (`sound`): the launcher's window plays it, at once
                 if !matches!(v.as_str(), Some("on" | "off")) {

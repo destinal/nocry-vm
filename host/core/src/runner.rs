@@ -1169,7 +1169,9 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     }
     // ... and the hub in front of its port: the emulator's default is the board's high-speed one; the
     // setting usb_hub=usb1 puts a full-speed hub there instead (said only then: an older emulator knows no such option)
-    // (composite: EXPERIMENTAL usb_composite - one bulk-only device on the root port in place of the hub, camera and sticks)
+    // (composite: EXPERIMENTAL usb_composite - one bulk-only device on the root port in place of the hub, camera and sticks;
+    // on the stock firmware of the K1 family and the Nebula Pad our camera udev rule in or out of its storage first)
+    crate::composite::sync_udev(m, &|l| eprintln!("{l}"))?;
     let composite = crate::composite::start(m, &board, &|l| eprintln!("{l}"))?;
     if let Some(kind) = board.usb_hub().and(m.meta["settings"]["usb_hub"].as_str()).filter(|k| Some(*k) != board.usb_hub() && composite.is_none()) {
         machine += &format!(",usb-hub={kind}");
