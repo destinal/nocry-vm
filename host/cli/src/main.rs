@@ -61,6 +61,11 @@ const USAGE: &str = "usage: scribbler <command>
   window ID close|open               close (hide) or reopen the printer's window in the running launcher;
                                      the printer is left as it is (running or off)
   status ID                          what it is and what the simulated machine is doing
+  freeze ID [--timeout S] [-- CMD..] pause a running printer's whole virtual clock (board and every chip together) so
+                                     you can attach your own tool to Klipper (gdb, Frida ...) without the chips timing
+                                     out; with -- CMD it runs CMD then resumes, else it holds the freeze until you press
+                                     Enter, run `thaw`, or the safety timeout (default 120 s) resumes it. See docs/klipper-hooking.md
+  thaw ID                            resume a frozen printer (its virtual clock advances again)
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2,
                                      bed_weight=6000 (grams put on the middle of a bed with load cells; 0 takes it off) ...
@@ -131,8 +136,7 @@ const USAGE: &str = "usage: scribbler <command>
                                      printer; stock - the same, the image untouched; touch - Sovol's 5-inch HDMI touch
                                      screen alone, with KlipperScreen (a framebuffer stands in for the HDMI display
                                      engine; touch over USB); both - the knob LCD and the touch screen)
-                                     heat_soak (on|off: SimpleAF's heat soak in START_PRINT; live), skip_bed_mesh (on|off:
-                                     a saved flat mesh at the print start; needs the printer agent, step 2): see tweak.
+                                     heat_soak (on|off: SimpleAF's heat soak in START_PRINT; live): see tweak.
                                      skip_setup (on|off, while the printer is off: its first start written as done into its
                                      storage, or removed again as its factory reset removes it; see create)
                                      chips (simulated|emulated: every controller chip of the printer as our own model of
@@ -150,26 +154,14 @@ const USAGE: &str = "usage: scribbler <command>
   tweak ID NAME=VALUE ...            change a tweak's saved setting (VALUE default: back to its default) and apply it where
                                      it can be now: fast_heat=on|off|2..100 and heat_scale=1..10 (the emulator, from the
                                      next start), heat_soak=on|off (SimpleAF: SET_PIN PIN=Bed_Warp_Stabilisation, now and
-                                     each time Klipper becomes ready), skip_bed_mesh=on|off (saved; using a flat profile at
-                                     every print start needs the printer agent - step 2 - so it is not applied yet).
-                                     fake_shaper=on|off (Instant input shaping, less faithful: SHAPER_CALIBRATE and
-                                     TEST_RESONANCES end at once with the result recorded on this emulated printer - a
-                                     Klipper extra of scribbler's put in through adb while on, taken out when off;
-                                     Klipper restarts by itself to load it, when idle; needs adb=on), fake_mesh=on|off
-                                     (Instant bed mesh, less faithful, the same extra: BED_MESH_CALIBRATE - console,
-                                     START_PRINT, self-checks - ends at once with the mesh recorded on this emulated
-                                     printer, built, made active and kept as profile default by the firmware's own
-                                     command; and two commands of ours: SCRIBBLER_MESH_LOAD [NAME=flat|bed]
-                                     [PROFILE=default] - a level mesh, or the recorded bed's, active at once, no profile
-                                     needed beforehand - and SCRIBBLER_MESH_DEFINE NAME=... SHAPE=flat|bed).
+                                     each time Klipper becomes ready).
                                      print=..., hardware=...: a preset dial, as at create
-  tweak ID --prepare skip_bed_mesh   store the flat bed mesh profile (G28 if needed, BED_MESH_CALIBRATE, BED_MESH_PROFILE
-                                     SAVE=flat): staged for a Klipper restart, as SAVE_CONFIG writes it into printer.cfg
-  tweak ID --restart                 the staged Klipper restart (SAVE_CONFIG), not while printing; waits until Klipper is
-                                     back and says whether it came back ready (exit 2 if not)
+  tweak ID --restart                 run Klipper's staged restart (SAVE_CONFIG where Klipper itself has pending config
+                                     changes, else RESTART), not while printing; waits until Klipper is back and says
+                                     whether it came back ready (exit 2 if not)
                                      Presets (create ... print=P hardware=H, or set ID print=P): print=accurate (real
-                                     heating, soak, meshing), balanced (fast_heat on only), fast (fast_heat on, heat_soak
-                                     off, skip_bed_mesh on); hardware=emulated (filament units on their own firmware
+                                     heating and soak), balanced (fast_heat on only), fast (fast_heat on, heat_soak
+                                     off); hardware=emulated (filament units on their own firmware
                                      where the printer has one that can: cfs_emulation / feed_unit_emulation=firmware),
                                      mixed (the model's default), simulated (=model, and on the K1C chips=simulated).
                                      A dial reads \"custom\" once its settings are changed one by one
@@ -563,11 +555,18 @@ fn go(args: &[String]) -> Result<()> {
         "stop" => id()?.stop()?,
         "pause" => id()?.pause(true)?,
         "resume" => id()?.pause(false)?,
+        "freeze" => jobs::freeze(args)?,
+        "thaw" => jobs::thaw(args)?,
         "status" => {
             let m = id()?;
             let mut s = m.status();
             // the ways to its adb service, the network one tried now
             s["adb_paths"] = scribbler_core::adb::probe(&m);
+            // frozen by `scribbler freeze`: its whole virtual clock is paused until it is thawed
+            if let Some(until) = scribbler_core::tools::frozen_until(&m) {
+                s["frozen"] = serde_json::json!(true);
+                s["frozen_auto_thaw_in"] = serde_json::json!((until - scribbler_core::tools::unix_now()).max(0.0));
+            }
             show(&s);
         }
         "hardware" => show(&id()?.hardware()),

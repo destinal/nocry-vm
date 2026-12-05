@@ -2,10 +2,11 @@
 //! the snapshots of printers (`snapshot`: snapshot, snapshots, snapshot-import, snapshot-delete,
 //! restore, create ... from=).
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use scribbler_core::machine::Machine;
 use scribbler_core::snapshot::{self, Taking};
 use scribbler_core::tools::{self, Outcome, Want, Waiting};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -169,6 +170,104 @@ pub fn messages(id: &str, follow: bool) -> Result<()> {
         tools::follow_messages(id, last, &messages_of, &mut |x| print_message(x), &|| false)?;
     }
     Ok(())
+}
+
+// ---- freeze and thaw
+
+/// The default safety timeout: a frozen printer resumes by itself this long after `freeze`, so it
+/// never stays frozen if the tool or this command goes away.
+const FREEZE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `thaw ID`: resume a frozen printer's emulators. Idempotent - safe to run on one already running.
+pub fn thaw(args: &[String]) -> Result<()> {
+    let Some(id) = args.get(1) else { bail!("thaw ID") };
+    let m = Machine::open(id)?;
+    if tools::frozen_until(&m).is_none() {
+        // no marker: either never frozen, or already thawed. Resume anyway, in case a marker was lost.
+        if let Err(e) = tools::thaw(&m) {
+            println!("{id} is already running ({e:#})");
+            return Ok(());
+        }
+    } else {
+        tools::thaw(&m)?;
+    }
+    println!("{id} is running again (its virtual clock is advancing)");
+    Ok(())
+}
+
+/// Holds the freeze until the safety timeout, the marker being cleared (another `thaw`), or - on a
+/// terminal - a line on standard input. Returns when it is time to resume.
+fn hold_frozen(m: &Machine, id: &str, timeout: Duration) {
+    let rx = std::io::stdin().is_terminal().then(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = std::io::stdin().read_line(&mut String::new());
+            let _ = tx.send(());
+        });
+        rx
+    });
+    let began = std::time::Instant::now();
+    while began.elapsed() < timeout {
+        if tools::frozen_until(m).is_none() {
+            return; // another `scribbler thaw` resumed it
+        }
+        if rx.as_ref().is_some_and(|rx| rx.try_recv().is_ok()) {
+            return; // the user pressed Enter
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    eprintln!("freeze: the {} safety timeout passed; resuming {id}", snapshot::say_duration(timeout.as_secs_f64()));
+}
+
+/// `freeze ID [--timeout SECONDS] [-- COMMAND ...]`: pause a running printer's whole virtual clock
+/// (board and every chip together) so an external tool can attach to Klipper without the emulated
+/// chips timing out ("Timer too close", "Lost communication"), then resume it. scribbler installs
+/// nothing in the guest and attaches nothing itself - the user attaches their own tool (see
+/// docs/klipper-hooking.md). With a `-- COMMAND`, it freezes, runs the command (the tool's attach),
+/// then thaws whether the command succeeds or fails. Without one, it holds the freeze until the
+/// safety timeout (default 120 s, `--timeout`), the user presses Enter, or another `scribbler thaw
+/// ID` resumes it. It always thaws before returning, on success or on error.
+pub fn freeze(args: &[String]) -> Result<()> {
+    let (head, cmd): (&[String], Option<Vec<String>>) = match args.iter().position(|a| a == "--") {
+        Some(i) => (&args[..i], Some(args[i + 1..].to_vec())),
+        None => (args, None),
+    };
+    let (words, opts) = options(&head[1..], &["timeout"])?;
+    check(&opts, &["timeout"])?;
+    let Some(id) = words.first() else { bail!("freeze ID [--timeout SECONDS] [-- COMMAND ...]") };
+    let m = Machine::open(id)?;
+    let timeout = seconds(&opts, "timeout")?.unwrap_or(FREEZE_TIMEOUT);
+
+    let paused = tools::freeze(&m, timeout)?;
+    eprintln!("frozen: {paused} emulators paused; {id}'s whole virtual clock is stopped");
+
+    // from here, resume on every path (success, error, or the command failing)
+    let result = (|| -> Result<Option<i32>> {
+        match &cmd {
+            Some(cmd) if !cmd.is_empty() => {
+                eprintln!("running: {}", cmd.join(" "));
+                let status = std::process::Command::new(&cmd[0]).args(&cmd[1..]).status().map_err(|e| anyhow!("running {}: {e}", cmd[0]))?;
+                Ok(Some(status.code().unwrap_or(1)))
+            }
+            _ => {
+                eprintln!("attach your tool now; auto-thaws in {}, or press Enter / run `scribbler thaw {id}` to resume now", snapshot::say_duration(timeout.as_secs_f64()));
+                hold_frozen(&m, id, timeout);
+                Ok(None)
+            }
+        }
+    })();
+
+    // resume unless another `scribbler thaw` already did (the marker is then gone)
+    let thawed = if tools::frozen_until(&m).is_some() { tools::thaw(&m) } else { Ok(()) };
+    match &thawed {
+        Ok(()) => eprintln!("thawed: {id} is running again"),
+        Err(e) => eprintln!("scribbler: thaw failed: {e:#} - run `scribbler thaw {id}`"),
+    }
+    thawed?;
+    match result? {
+        Some(code) if code != 0 => bail!("the command exited with status {code} ({id} was thawed)"),
+        _ => Ok(()),
+    }
 }
 
 // ---- snapshots

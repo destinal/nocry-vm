@@ -270,7 +270,7 @@ fn links() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::s
     LINKS.get_or_init(Default::default)
 }
 
-fn unix_now() -> f64 {
+pub fn unix_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
@@ -919,7 +919,7 @@ pub fn speedups(m: &Machine) -> Vec<String> {
     if s["heat_scale"].as_f64().is_some_and(|x| x > 1.0) {
         out.push(format!("heat_scale={}", s["heat_scale"]));
     }
-    // the live tweaks (heat_soak=off, skip_bed_mesh=on)
+    // the live tweaks (heat_soak=off)
     out.extend(crate::tweaks::speedups(s).into_iter().filter(|w| !w.starts_with("fast_heat=") && !w.starts_with("heat_scale=")));
     out
 }
@@ -1084,6 +1084,80 @@ pub fn run_test(id: &str, t: &Test, messages: Option<&dyn Fn(&Machine, f64) -> R
     };
     finish(&mut result, &state, Some(seen), &mut errors, say)?;
     Ok(result)
+}
+
+// ---- freeze and thaw: pausing a printer's whole virtual clock (board and every chip together) ----
+//
+// A dev seam for attaching an external tool (gdb, Frida, the user's own) to Klipper without the
+// emulated chips timing out ("Timer too close", "Lost communication"): `freeze` pauses every one
+// of a printer's emulators with QEMU's `stop`, so the shared virtual clock (the patch's
+// ScribblerClock) stops for the board and the chips together and no virtual time passes for anyone
+// while the tool works; `thaw` resumes them all with `cont`. QEMU holds the guest's clock across a
+// stop/cont (cpu-timers.c disables and re-enables the ticks, so the host wall time spent paused is
+// taken off the offset), so a thaw applies no wall-time gap to virtual time. scribbler installs
+// nothing in the guest and does not attach anything itself: it only offers the clean clock pause.
+
+/// The marker a freeze leaves in the run directory, holding the Unix time it auto-thaws at. It lets
+/// `status` say a printer is frozen and lets `thaw` resume one whose freeze command has since gone.
+pub const FROZEN: &str = "frozen";
+
+/// Every emulator of a started printer, by its monitor socket: the board's and each chip's.
+fn emulator_endpoints(m: &Machine) -> Vec<crate::qmp::Endpoint> {
+    crate::qmp::Endpoints::load(&m.run_dir()).all_qmp()
+}
+
+/// Opens the monitor connection to every emulator first, so that a command sent to each next stops
+/// (or resumes) them close together rather than one slow connect apart. Fails if any does not answer.
+fn connect_all(m: &Machine) -> Result<Vec<crate::qmp::Qmp>> {
+    let ends = emulator_endpoints(m);
+    if ends.is_empty() {
+        bail!("the printer is not running: no emulators to freeze (scribbler status)");
+    }
+    ends.iter()
+        .map(|e| crate::qmp::Qmp::connect(e, Duration::from_secs(3)).map_err(|err| anyhow!("an emulator does not answer: {err:#}")))
+        .collect()
+}
+
+/// Pauses every emulator (QMP `stop`): the board and every chip together, so their shared virtual
+/// clock stops as one. All-or-nothing - on any failure the emulators already paused are resumed -
+/// so a printer is never left half-frozen by `freeze` itself. Leaves the marker with the auto-thaw
+/// time. Returns how many emulators were paused.
+pub fn freeze(m: &Machine, auto_thaw: Duration) -> Result<usize> {
+    let mut qmps = connect_all(m)?;
+    for i in 0..qmps.len() {
+        if let Err(e) = qmps[i].cmd("stop", Value::Null) {
+            for q in qmps.iter_mut().take(i) {
+                let _ = q.cmd("cont", Value::Null);
+            }
+            return Err(anyhow!("stopping an emulator failed (resumed the {i} already paused): {e:#}"));
+        }
+    }
+    let deadline = unix_now() + auto_thaw.as_secs_f64();
+    let _ = std::fs::write(m.run_dir().join(FROZEN), format!("{deadline:.3}\n"));
+    Ok(qmps.len())
+}
+
+/// Resumes every emulator (QMP `cont`) and clears the marker. Best effort and idempotent: it
+/// resumes as many as answer and reports any that did not, so a printer frozen by a command that
+/// has gone can always be recovered with `scribbler thaw ID`.
+pub fn thaw(m: &Machine) -> Result<()> {
+    let _ = std::fs::remove_file(m.run_dir().join(FROZEN));
+    let mut qmps = connect_all(m)?;
+    let mut failed = 0;
+    for q in &mut qmps {
+        if q.cmd("cont", Value::Null).is_err() {
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} of {} emulators did not resume; try `scribbler thaw {}` again", qmps.len(), m.id);
+    }
+    Ok(())
+}
+
+/// The Unix time a frozen printer is set to auto-thaw at, or None when it is not frozen (no marker).
+pub fn frozen_until(m: &Machine) -> Option<f64> {
+    std::fs::read_to_string(m.run_dir().join(FROZEN)).ok().and_then(|s| s.trim().parse().ok())
 }
 
 #[cfg(test)]
