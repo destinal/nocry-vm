@@ -11280,3 +11280,87 @@ build of the committed tree 6bc5e89; no speed-ups involved - none touch I2C):
   first start, a tap on the update dialog's Cancel did nothing (not repeated in three later
   starts; the same golden printer on the installed emulators took it); not chased.
 Printers kept (off): test-i2c-c5-stock, test-i2c-ocfs, test-i2c-k1c, test-i2c-k1c-base.
+
+## Tweaks fake_shaper and fake_mesh: Instant input shaping, Instant bed mesh (2026-12-04/05)
+
+Two opt-in tweaks, less faithful than the printer, OFF by default, labelled in the Tweaks tab
+(layer "extra"), `tweak|set ID fake_shaper=on fake_mesh=on`, `scribbler tweaks ID`, listed among
+run-test's speed-ups. Both are served by one Klipper extra of ours (host/core/src/instant/:
+scribbler_instant.py - a loader that never changes, because Klipper keeps an extra's module
+across RESTART - and scribbler_instant_impl.py, reloaded at each Klipper start), written from
+Klipper's documented interfaces only. instant.rs puts the files into the running klippy's
+extras folder (found from its command line through our adb: /usr/share/klipper/klippy/extras on
+stock K1, /usr/data/klipper/klippy/extras with SimpleAF) and two lines at the top of the main
+printer.cfg (a comment and `[include <extras>/scribbler_instant*.cfg]` - a PATTERN, so a Klipper
+whose extras lost the files to an update or reset starts as before: SEEN on the K1C, files
+deleted under it, RESTART -> ready). Off: files and lines removed (SEEN). Klipper is restarted
+by itself when what it loaded (/tmp/scribbler_instant.state, written by the extra, removed at
+disconnect) differs from the settings, only when ready and idle (`instant::sync`, from `tweak`
+and from the printer's own run each time Klipper becomes ready, `instant::keep`, at most 3 times
+a run). Needs adb=on. Note: with the installed CLI the printer's run (keep) syncs to ITS
+recorded.json - a printer started by the launcher and tested with a newer private CLI is put
+back to the installed data at the next Klipper start (seen; start such a printer from the same
+build).
+
+**How the firmwares reach the shaper code** (all end in the resonance tester's `_run_test` and
+`ShaperCalibrate.find_best_shaper`, which are what the extra replaces; everything around them is
+the firmware's own):
+- Creality stock K1 family (1.3): the self-check (master-server) sends the macro INPUTSHAPER
+  (gcode_macro.cfg: G28, centre, SHAPER_CALIBRATE AXIS=y, CXSAVE_CONFIG); Creality's
+  resonance_tester copies the Y result to X ("copy_TestAxis_y_to_x"), tests only "ei", processes
+  with low_mem (shm lines), and runs CXSAVE_CONFIG itself; master-server follows the console
+  ("for resonance testing").
+- SimpleAF (Kalico): SHAPER_CALIBRATE native (its _QUICK_START macro calls it); belt checks use
+  TEST_RESONANCES OUTPUT=raw_data (raw data: always runs for real); CSVs in /usr/data/tmp.
+- Snapmaker U1 (read, not run): native SHAPER_CALIBRATE with machine_state_manager states,
+  SHAPER_TYPES / FREQ_START / FREQ_END from SM_FAST_SHAPER_CALIBRATE, apply_params writing
+  input_shaper.json; same two internals. Sovol SV08: Sovol's klipper, older signatures
+  (find_best_shaper(data, max_smoothing, logger)) - handled by binding arguments by name.
+Mesh: BED_MESH_CALIBRATE ends in the probe helper's start_probe (ProbePointsHelper; the U1's
+inside probe_mgr) and the finalize callback - the extra replaces start_probe (no probing) and calls
+the firmware's own finalize with the recorded results; SimpleAF's BED_MESH_CALIBRATE macro
+(rename_existing _BED_MESH_CALIBRATE) and START_PRINT's call go through it.
+
+**What a replay matches** (else the real test runs, said in klippy.log): the firmware's code
+(sha of resonance_tester.py + shaper_calibrate.py), its [resonance_tester] settings, the axes,
+test point, chips and the sweep's parameters (FREQ_START... - not NAME, MAX_SMOOTHING, OUTPUT,
+SHAPER_TYPES); one axis can come from a both-axes recording. The analysis matches by its
+arguments. Console lines are Klipper's raw output as recorded. Mesh: the firmware's probe.py +
+bed_mesh.py; the recorded positions where the points are the same, else bilinear from the
+recorded grid (flat beyond it). The bed's shape after `control bed_tilt_x=...` is NOT seen.
+
+**Recording a model** (tools/instant-record.py has the steps): extra in by hand with
+`shaper: record` / `bed_mesh: record`, RESTART, the real SHAPER_CALIBRATE (both axes) and
+BED_MESH_CALIBRATE, pull /tmp/scribbler_instant_record.jsonl, `python3 -I tools/instant-record.py
+MODEL FILE "about"`. Spectra kept to 400 Hz. recorded.json has: k1c (stock 1.3.3.5: one sweep,
+two analyses; SimpleAF: one sweep, two analyses, one 5x5 mesh). The first K1C recording's lines
+were taken from the same run's console (the extra did not yet capture raw output).
+
+**SEEN** (test printers from goldens, CPUs 0-4, host load 10-40; no fast heating unless said):
+| | real | with the tweak |
+|---|---|---|
+| K1C stock (k1c-stock), SHAPER_CALIBRATE | 1717 s, x ei 63.6, y ei 52.4 | 9.6 s, same lines, both CSVs byte-identical, CXSAVE_CONFIG wrote ei 63.6/52.4 into printer.cfg |
+| K1C stock, INPUTSHAPER (the self-check's macro) | (item failed before ec3df53) | 89 s incl. G28: y ei 52.4, copied to x, both CSVs, saved |
+| K1C SimpleAF (k1c-simpleaf), SHAPER_CALIBRATE | 1110 s with busy_slow=3 set by hand (without: Move queue overflow in the Y sweep, 927 s in) - x zv 52.2, y zv 43.2 | 8.4 s, same, both CSVs byte-identical |
+| K1C SimpleAF, BED_MESH_CALIBRATE 5x5 | 2921 s (before d4d3676: probing slowed) | 19.6 s, profile default, probed_matrix within 1e-6 of the real one, the 25 "probe at" lines |
+| K1C SimpleAF, SCRIBBLER_MESH_LOAD NAME=flat / NAME=bed PROFILE=bed | - | at once: an all-zero mesh as "default"; the recorded bed as profile "bed" |
+| K1C SimpleAF, square10.gcode by run-test (START_PRINT EXTRUDER_TEMP=220 BED_TEMP=60, heat soak off) | - | **complete**, 834 s wall / 57 s printing, errors [], speedups [fast_heat=on, fake_shaper=on, fake_mesh=on]; START_PRINT's BED_MESH_CALIBRATE replayed (25 points, klippy.log) |
+
+Two earlier tries of that print failed before the mesh, not in it: "Heater extruder not heating at
+expected rate" (no fast heating, host load ~40) and "LoadCellSampleCollector timed out" after
+"mcu 'nozzle_mcu': Timer too close" in START_PRINT's load-cell probe (on the emulators of
+d4d3676, probing at speed) - for the board-watch job to look at; the third passed.
+
+**Not done / left**
+- The K1C self-check's input-shaping item from the SCREEN with the tweak on (needs a fresh K1C
+  and the k1c-stock recipe; the macro path above is what it sends). The screen showed black on
+  my VNC grab (screen off?).
+- U1, Creator 5, SV08, K2/K3/Hi: not recorded (each needs one real run of each command).
+- The owner's next step (from main, 2026-12-05): move these tweaks onto a runtime hook (.pth in
+  klippy's Python, virtual config sections, SCRIBBLER_TWEAK live toggle) so printer.cfg is never
+  edited - not started.
+- skip_bed_mesh kept as it was (its prepare step works); fake_mesh makes START_PRINT's own
+  BED_MESH_CALIBRATE instant instead, so run-test needs no --start ... BED_MESH_PROFILE=flat.
+  The "fast" preset still sets skip_bed_mesh, not fake_mesh: owner's call.
+- Moonraker's update manager will show Klipper "dirty" on SimpleAF while the files are in its
+  git tree.

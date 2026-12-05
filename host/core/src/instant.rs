@@ -62,10 +62,14 @@ pub fn data_for(model: &Value) -> Value {
     json!({"model": id, "shaper": r["shaper"].as_array().cloned().unwrap_or_default(), "bed_mesh": r["bed_mesh"].as_array().cloned().unwrap_or_default()})
 }
 
-/// What can be replayed on the model, in words (none: every call runs for real).
-pub fn recorded_for(model: &Value) -> Option<String> {
+/// What the tweak can replay on the model, in words; None: nothing recorded for it (fake_shaper:
+/// every call runs for real; fake_mesh: BED_MESH_CALIBRATE probes for real, SCRIBBLER_MESH_LOAD
+/// NAME=flat works all the same).
+pub fn recorded_for(model: &Value, tweak: &str) -> Option<String> {
     let id = model["id"].as_str().unwrap_or("");
-    recorded()["models"][id]["about"].as_str().map(str::to_string)
+    let r = &recorded()["models"][id];
+    let list = if tweak == "fake_mesh" { "bed_mesh" } else { "shaper" };
+    r[list].as_array().is_some_and(|a| !a.is_empty()).then(|| r["about"].as_str().unwrap_or("recorded").to_string())
 }
 
 /// The section of scribbler_instant.cfg.

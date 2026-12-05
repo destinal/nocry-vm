@@ -465,11 +465,11 @@ pub fn list(m: &Machine) -> Value {
             }
             Some("extra") => {
                 // a Klipper extra of ours, through our adb service (`instant`)
-                let recorded = crate::instant::recorded_for(&model);
+                let recorded = crate::instant::recorded_for(&model, id);
                 if !crate::adb::has(m) {
                     e["enabled"] = json!(false);
                     e["why_not"] = json!("Needs the printer's adb service: a printer made with adb=on (or the window's Developer access).");
-                } else if recorded.is_none() && saved != "on" {
+                } else if recorded.is_none() && saved != "on" && id == "fake_shaper" {
                     e["enabled"] = json!(false);
                     e["why_not"] = json!("Nothing recorded for this printer yet: every test would run for real.");
                 }

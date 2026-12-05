@@ -104,6 +104,20 @@
       "undo": {"setting": "fake_shaper", "value": "off"},
       "after": "klipper-restart",
       "speedup": true
+    },
+    {
+      "id": "fake_mesh",
+      "label": "Instant bed mesh",
+      "description": "BED_MESH_CALIBRATE - from the console, the web pages, START_PRINT / PRINT_START and the printer's own self-check or calibration - ends at once with the mesh the probing gives on this emulated printer: the firmware's own command builds it from probe results, makes it the active mesh and keeps it as its profile (\"default\"; SAVE_CONFIG as usual), without probing. The results are those recorded when this printer was probed for real; at points that were not probed (another mesh size, an adaptive mesh) they come from the recorded bed, between its points. Two commands of scribbler's while it is on, no profile needed beforehand: SCRIBBLER_MESH_LOAD [NAME=flat|bed] [PROFILE=default] makes a level (flat) mesh or the recorded bed's the active one at once, at the configured points; SCRIBBLER_MESH_DEFINE NAME=... SHAPE=flat|bed names one for later. The same Klipper extra as Instant input shaping (scribbler_instant), put in through adb while either is on.",
+      "warning": "Less faithful than the printer: nothing is probed - a bed changed by `control` (bed_tilt_x, bed_bow ...) after the recording is not seen. Leave it off to test probing, load cells, the bed's shape or meshing. Needs the printer's adb service (adb=on).",
+      "layer": "extra",
+      "applies": {"firmware": ["any"]},
+      "value": {"kind": "switch", "default": "off"},
+      "read": {"setting": "fake_mesh"},
+      "apply": {"setting": "fake_mesh"},
+      "undo": {"setting": "fake_mesh", "value": "off"},
+      "after": "klipper-restart",
+      "speedup": true
     }
   ],
   "presets": {

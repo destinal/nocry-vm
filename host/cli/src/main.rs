@@ -153,7 +153,13 @@ const USAGE: &str = "usage: scribbler <command>
                                      fake_shaper=on|off (Instant input shaping, less faithful: SHAPER_CALIBRATE and
                                      TEST_RESONANCES end at once with the result recorded on this emulated printer - a
                                      Klipper extra of scribbler's put in through adb while on, taken out when off;
-                                     Klipper restarts by itself to load it, when idle; needs adb=on).
+                                     Klipper restarts by itself to load it, when idle; needs adb=on), fake_mesh=on|off
+                                     (Instant bed mesh, less faithful, the same extra: BED_MESH_CALIBRATE - console,
+                                     START_PRINT, self-checks - ends at once with the mesh recorded on this emulated
+                                     printer, built, made active and kept as profile default by the firmware's own
+                                     command; and two commands of ours: SCRIBBLER_MESH_LOAD [NAME=flat|bed]
+                                     [PROFILE=default] - a level mesh, or the recorded bed's, active at once, no profile
+                                     needed beforehand - and SCRIBBLER_MESH_DEFINE NAME=... SHAPE=flat|bed).
                                      print=..., hardware=...: a preset dial, as at create
   tweak ID --prepare skip_bed_mesh   store the flat bed mesh profile (G28 if needed, BED_MESH_CALIBRATE, BED_MESH_PROFILE
                                      SAVE=flat): staged for a Klipper restart, as SAVE_CONFIG writes it into printer.cfg
