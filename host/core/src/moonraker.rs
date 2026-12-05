@@ -52,7 +52,9 @@ impl Moonraker {
         let r = client(Duration::from_secs(3), wait).post(&format!("{}{path}", self.base));
         read(match body {
             Some(b) => r.set("Content-Type", "application/json").send_string(&b.to_string()),
-            None => r.call(),
+            // an empty body, with its "Content-Length: 0": Creality's Moonraker (the K1 Max on the
+            // CFS-C firmware) answers a POST without a length with 411
+            None => r.send_bytes(&[]),
         }.map_err(refusal)?)
     }
 
@@ -260,5 +262,34 @@ mod tests {
     #[test]
     fn query_escapes() {
         assert_eq!(super::query("a b+c/ü.gcode"), "a%20b%2Bc/%C3%BC.gcode");
+    }
+
+    /// A POST without a body (the print's start) says its length, 0: Creality's Moonraker answers
+    /// 411 to one that does not. A server here answers as that one does.
+    #[test]
+    fn a_start_says_its_length() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap() == 1 {
+                head.push(b[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            let answer = if head.contains("\r\ncontent-length: 0\r\n") && !head.contains("transfer-encoding") {
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"result\":\"ok\"}"
+            } else {
+                "HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            s.write_all(answer.as_bytes()).unwrap();
+            head
+        });
+        let r = super::Moonraker::at(port).start("square.gcode");
+        let head = server.join().unwrap();
+        assert!(r.is_ok(), "{r:?} - the request: {head}");
+        assert!(head.starts_with("post /printer/print/start?filename=square.gcode "), "{head}");
     }
 }
