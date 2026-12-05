@@ -11429,3 +11429,109 @@ print complete.
   chip firmware.
 - Committed tree (14e35ee): all four emulators built; engine test 233/233, PRINTER_BOARDS_TEST
   103/103, scribbler_uvc test, cargo test core 237 passed. describe-all and chip-check not run.
+
+## Faster printers, second part: the board watch slows only for a board that is late - idle and probing at speed (2026-12-04)
+
+Work folder ~/scribbler-work/src/ffj2 (NOTES.txt; scripts bin/: up.sh, idle.sh - idle factor at 0 and 3 busy loops -,
+phases.sh - timed g-codes with the clock file sampled -, ab.sh, cr10.sh + zloop.sh + uds_gcode.py - G-code over adb into
+Klipper's /tmp/klippy_uds, for a printer without a network -, clkw.py, ltsum.py; runs/; emulator sets bins/). Private
+QEMU tree and build: the previous job's ~/scribbler-work/src/ffj/qemu and ffj/build. Printers of mine, all off:
+ffj-saf (SimpleAF K1C), ffj-c5 (Creator 5 Pro), u1-perf (U1), ffj-cr10 (new: a stock CR-10 SE, all emulated, adb, shell,
+no network joined), stall-k1c, stall-c5, ffj-k1c, ffj-ke (unused).
+
+**What the board did when the watch fired at idle.** An idle SimpleAF K1C (heaters held at 200/60): the busiest board
+processor at 100 % for 150-300 ms of every second, at the same place in each second (Klipper 13 %, Moonraker 13 %, the
+screen 3 % in the guest's top), plus other bursts; the watch (smoothed > 93 %: +3 % a step) slowed for each. Meanwhile
+every command of Klipper's that carries a time (its heaters' queue_digital_out) arrived 92-97 ms ahead of that time
+(Klipper gives about 100), throughout. With the heaters off nothing timed is sent at all. During a SimpleAF load-cell
+probe (two chips armed: mcu and bed) the trsync renewals arrived 25-49 ms ahead of a 50 ms span at every factor,
+while HEAD's armed mode held the factor at about 10 (up to 20): its between-chips rule multiplies the factor by
+1000/share every 10 ms while the host gives the board less than its processors want - on a loaded host, always.
+
+**The change (commit below).**
+- printer_boards.c kw_lead(): each chip measures how far ahead of their time Klipper's timed commands arrive (any
+  command with a "clock" argument; queue_step from its first step; trsync renewals apart, against the most a renewal of
+  that homing came with). Under 60 ms (renewals: under 60 % of that) the chip says the board is late
+  (ScribblerClock.pressed, for 1 s); under 40 ms it asks for slower time itself (40 / what was left, as a deadline -
+  a starved board is not busy). ScribblerClock.moving: steps queued ahead or an accelerometer measuring.
+- kw_trsync_urgent(): a homing deadline with less than 40 % left of the most a renewal came with means a renewal is
+  missing (the board stalled): as slow as allowed at once (20: 400 ms of the host's to renew a 50 ms span). Needed: a
+  build without it lost one 3 x 3 load-cell mesh to "Communication timeout during homing" (deadline down to 0.0 ms)
+  - the deadline's own guard (span over what is left) gives too little too late.
+- cpu-timers.c board watch: busy counts only while something moves or a chip finds the board late; idle and on time,
+  the factor runs down. Armed: the busy rule only while late; between chips and short of the host's CPU, a floor of
+  1000/share (not compounding), compounding as in 1637989 only while late. ScribblerClock gains moving, pressed,
+  board_share (appended: restart printers whole after install). State line: moving= late= share=.
+- Tried and dropped: a controller from how late the renewals came (in the host's time it fed itself to 10+; in the
+  printer's, lateness did not predict the failures - those are renewals that do not come).
+
+**SEEN** (my private builds; one run each unless said; host load from other jobs given; fast_heat on, no other
+speed-ups; meshes and probes without speed-ups):
+
+| printer, what | HEAD (fb4e7ff's emulators) | 35059a0 (its private build) |
+|---|---|---|
+| SimpleAF K1C idle, heaters held, no loops (host 26 / 8) | factor > 1.05 in 29 % of 10-ms samples, mean 2.84, max 20 | 1.00 throughout |
+| ... 3 busy loops on its 5 CPUs (host 17 / 15) | > 1.05 in 13 %, max 20 | 1.00 throughout |
+| SimpleAF K1C G28 / PROBE / 3 x 3 load-cell mesh (host 5-22 / 6-12) | 273 / 51 / 560 s, factor mean 10-12 | 65 / 11 / 132 s (and 136 s); 5 x 5: 373 s; no errors |
+| U1 idle, heaters held (host 15 / 14), 3 loops (host 23 / 38) | > 1.05 in 11 %, max 2.8; 10 %, max 20 | 1.00 / 1.00 |
+| U1 G28, 3 x 3 mesh | (host 21-25) G28 "extruder pickup failed", then "MCU 'mcu' shutdown: Timer too close"; an idle run before it ended in "Missed scheduling of next digital out event" (a chip late - the lag control's) | (host 16-38) 66 s, 113 s, no errors |
+| Creator 5 Pro idle, camera streaming to a client, no loops / 3 loops | board watch > 1 in 37 % / 61 %, mean factor 1.39 / 2.03 | board watch never; mean 1.22 / 1.50 - the rest is the lag control (the mainboard chip behind) |
+| Creator 5 Pro G28 | 159 s, factor mean 12.4 | 48 s |
+| CR-10 SE (stock, all emulated) 8 x G28 Z under 3 busy loops | (1637989: 0 key21 in 5) | 0 key21 in 8, 78-94 s each; factor mean 16 (renewals really late: compounding) |
+| SimpleAF K1C on SIMULATED chips (host 38-40): idle 0 / 3 loops; G28 / PROBE / 3 x 3 (host 13-37) | - | 1.00 / 1.00; 89 / 19 / 213 s, no errors; the chips' trsync traffic seen as the emulated chips' |
+
+Klipper's leads, for the thresholds: heaters' queue_digital_out ~96 ms (K1C, U1), homing queue_step >= 57 ms (least of
+3700), endstop_home 95, load_cell_probe_home 177, query_* at configuration 0.6-1.7 s; renewals 25-49 of 50 (SimpleAF).
+`SCRIBBLER_LEADTRACE` was a private trace (not committed; in ffj2/src/pb.v4 if wanted again).
+
+Regression on the committed tree (pristine 11.1.3 + 35059a0's patch, ffj2/ct): all four emulators build;
+PRINTER_BOARDS_TEST 103/103, KLIPPER_SIM_TEST 209/209; chip-check basics PASS (K1C GD32F303, clock 1.0003). cargo test
+not run (no host code). Shared ~/scribbler-work/vm/qemu cpu-timers.c/.h brought to the committed state. Found on the way:
+the shared working copy of the patch held a stale regeneration that undid 1637989 (and dropped scribbler_composite.c
+from hw/misc/meson.build) - put back to HEAD's.
+
+**Follow-up (7a3354f): the starved-board floor whenever something is time-critical; Klipper's start-up counts.**
+The recipes job's K2 self-check (CALIBRATE_CUT_POS: a homing against the cutter, one chip; host load 35-56, emulators
+d4d3676) ended in "MCU 'mcu' shutdown: Stepper too far in past" (key353), its chips' emulators 15-70 ms behind with
+17-37 ms stalls and no "a command came ... before its time" line - starved chips, not a late board. Before 35059a0 the
+board watch's armed mode held the factor up for a busy board, which covered the chips too. Now the floor 1000/share
+(board short of the host's CPU) applies with any deadline open or steps queued, not only between chips (compounding
+still only between chips while late); and a chip counts as moving from its dictionary to 5 s after finalize_config
+(Klipper's start-up: the U1's "MCU 'mcu' error during config: Timer too close" is a command reckoned from a clock
+estimate a starved board made, 150-260 ms in the chip's past). Idle after ready: unchanged. SEEN (its private build):
+SimpleAF K1C idle 1.00 with heaters held at 0 and 3 busy loops; with 3 busy loops on its CPUs G28 123 s, PROBE 65 s,
+3 x 3 load-cell mesh 500 s, no errors (factor 11-14 while probing: really starved); CR-10 SE 5 x G28 Z under five busy
+loops: 0 key21, 83-90 s each. Committed tree: four emulators build, PRINTER_BOARDS_TEST 103, KLIPPER_SIM_TEST 233,
+chip-check basics PASS. NOT proven: U1 starts under load (2/2 at host 19-22; with 5 busy loops on its own 5 CPUs it
+never got ready - too starved to say), the K2's CALIBRATE_CUT_POS, a SimpleAF START_PRINT probe under load
+("LoadCellSampleCollector timed out" after "nozzle_mcu: Timer too close" seen by another job on d4d3676).
+
+**fast_idle (item 3).** The U1's start failure is NOT fast_idle's printer_boards.c part: the same "error during config:
+Timer too close" came with the installed emulators (35059a0, no fast-forward code) at host load 33-67 (2 config errors
+and 1 other shutdown in 3 starts), with the fast part 1 in 3; at host load 14-21 HEAD started 3/3 and the fast build 2/2
+of its later starts. It is host load at the U1's configuration (see the follow-up above). fast_idle itself stays
+uncommitted (rebased onto 35059a0 in ffj2/src/ff-pb.diff, ff-ct-c.diff, ff-ct-h.diff; the cpu-timers part is
+three hunks: cpu_clock_ask_fast(), host_clock_slowed() taking fast_pct only when nothing asks for slower time,
+map_pct below 100 allowed; ScribblerClock.fast_pct would now go after board_share). Its gain was not re-measured.
+
+**Lag control under load (item 4), what was seen**: with the board watch no longer slowing idle printers, what remains
+on a loaded host is the lag control (chips' emulators behind): Creator 5 Pro idle with camera, 3 busy loops: factor
+> 1.05 in 59 %, mean 1.50, all of it the mainboard chip behind (the 3.5-19 ms "lag at" lines) - the Creator 5's chips
+are the bottleneck there now. U1 idle: 1.00 even at host load 38. Not changed in this job.
+
+**Left (ranked)**
+1. Prove 7a3354f where it was aimed: the K2's CALIBRATE_CUT_POS and a SimpleAF START_PRINT load-cell probe under real
+   host load (30+), and U1 starts at host load 30+ (several, alternating with the build before) - with mixed load, not
+   only busy loops pinned to the printer's own CPUs.
+2. While moving, a busy board on time is still slowed as before (old smoothed rule): prints could gain from the same
+   lead gate (queue_step leads during a print are 0.1-2 s), carefully - the K1 input-shaping "Move queue overflow"
+   case was why it stayed.
+3. The Creator 5's idle slowing is now the lag control (its mainboard chip behind, 3.5-19 ms, at mean 1.2-1.5): the
+   chips' emulators, not the watches.
+4. fast_idle: rebased, U1 failure explained (load), gain not re-measured; opt-in tweak still needs host/GUI parts
+   (ffj/mine-host.patch).
+Printers of mine, all off: ffj-saf (chips back to emulated), ffj-c5, u1-perf, ffj-cr10 (new; no network joined - G-code
+via adb into /tmp/klippy_uds, bin/uds_gcode.py), stall-k1c, stall-c5, ffj-k1c, ffj-ke.
+Lessons: Python's buffered reader serves a seek inside its buffer from memory - read shared files with buffering=0
+(my first clock samples were stale). An exported GIT_INDEX_FILE applies to every repository a script touches: my first
+35059a0 (fd715d0) lost two patch sections that way, amended within two minutes.
