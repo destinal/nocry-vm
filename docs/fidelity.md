@@ -92,18 +92,16 @@ labelled as less faithful, listed under "Tweaks on" in the status, and switchabl
 |---|---|---|
 | `fast_heat` | waiting for heaters at full power | heating up to 20x faster, the real physics near the target |
 | `skip_setup` | the first-start pages and the device calibration | the state they leave, with the calibration values measured on the simulated printer |
-| `skip_bed_mesh` | probing a bed mesh at the print start | a stored flat profile |
 | `heat_soak` off | SimpleAF's heat soak | (a SimpleAF setting, live) |
 | `usb_composite` (experimental) | the USB hub on the Creator 5's camera port | the camera and the USB socket as one device; about 30 % of a core saved while the camera streams |
 
-In progress:
-
-- **Instant input shaping:** `SHAPER_CALIBRATE` and `TEST_RESONANCES` return at once with
-  the result the full test gives on that printer.
-- **Instant bed mesh:** `BED_MESH_CALIBRATE` returns at once with the emulated bed's mesh,
-  plus commands to define and load a mesh with no advance setup.
-
-For both, the result is recorded with the tweak off, so on and off give the same values.
+These shortcuts never touch the emulated printer's own configuration: scribbler keeps the
+guest vanilla (it changes nothing on the printer's disk except putting down nocry-adbd), so
+people can develop against the real system. A shortcut that would need to run code inside
+Klipper is **not** shipped as a tweak for that reason. Instead, the instant input-shaping and
+bed-mesh code (`host/core/src/instant/`, with recorded per-model results) is a loadable
+component a user loads with their own Klipper hook; `docs/klipper-hooking.md` covers it and
+the `scribbler freeze` / `thaw` command that lets an external tool attach to Klipper safely.
 
 ## Which level is each part at?
 
