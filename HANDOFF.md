@@ -11233,3 +11233,50 @@ composite.rs' header now names the camera's id as the Creator 5 camera's 05a3:92
 Printers (stopped, kept): test-cke-saf (the ke-simpleaf source, usb_composite on), test-cke and
 test-ck1c (stock, off, rule removed). Numbers here are from emulators before d4d3676 (main
 installed it while this ran): redo pairs on one build when comparing with later ones.
+
+## X2000 / X2600 I2C: the DesignWare controller as the databook has it (2026-12-04)
+
+The boards' I2C controllers are QEMU's own DesignWare model (hw/i2c/designware_i2c.c; only
+x2000.c uses it: the K1 family and the Creator 5). It did a repeated START only for a command with
+the RESTART bit, and more was off: after a STOP the next commands went to no device (the master
+stayed "in a transfer" until the controller was disabled and enabled again), read data was only
+readable while still "receiving", IC_STATUS never showed RFNE (or the master's activity),
+TX_EMPTY was cleared by a STOP and came back only at enable, an abort disabled the controller and
+IC_TX_ABRT_SOURCE was never cleared, the FIFOs were 16 deep. Creality's 4.4 driver disables and
+enables around every transfer and sets the RESTART bit (traced), FlashForge's stock kernel sets
+the RESTART bit too, so they worked; Ingenic's SDK v5.0 driver (i2c-ingenic.c, OCFS's kernel) keeps the controller enabled,
+writes the register address, then only queues read commands and waits on STA.RFNE / TX_EMPTY -
+every touch read timed out and RX_FULL stormed.
+
+Now (patch sections hw/i2c/designware_i2c.c, include/hw/i2c/designware_i2c.h; x2000.c):
+- IC_RESTART_EN = 1: a change of direction (read after writes, write after reads) is a repeated
+  START by itself, the RESTART bit forces one; IC_RESTART_EN = 0: either is a STOP and a START.
+  A write with the RESTART bit restarts before its byte (it went out before the restart).
+- A STOP leaves the master idle; the next command starts a new transfer. RX data stays readable
+  after the STOP; TX_EMPTY follows the (always empty) TX FIFO. No START_DET/ACTIVITY at enable,
+  no RESTART_DET for a master restart (slave-mode only).
+- IC_STATUS: TFE/TFNF, RFNE/RFF from the RX FIFO, MST_ACTIVITY/ACTIVITY from a START to its STOP.
+- Abort: a STOP on the bus (STOP_DET), RX flushed, controller still enabled, commands ignored
+  until IC_CLR_TX_ABRT / IC_CLR_INTR, which also clear IC_TX_ABRT_SOURCE. Disabling mid-transfer
+  ends it on the bus; a reset no longer issues a command through IC_DATA_CMD's reset.
+- "fifo-depth" property (default 16, QEMU's); the X2000/X2600 set 64 (Ingenic SDK
+  CONFIG_I2C_FIFO_LEN=64 on all their boards): IC_COMP_PARAM_1, IC_RX_TL/IC_TX_TL limits, RFF.
+
+Check: `python3 -I tools/x2000-i2c-check.py <build>/qemu-system-mipsel` (qtest, no firmware: 44
+register-level checks on the creator5 and k1 machines - touch chip, configuration memory, both
+restart modes, abort, interrupts, 64-entry FIFO). The previous model fails 30 of them.
+
+SEEN (private builds: the stock C5 on the working build, the OCFS copy and the K1C also on the
+build of the committed tree 6bc5e89; no speed-ups involved - none touch I2C):
+- Stock Creator 5 Pro (test-i2c-c5-stock, OpenCreator image, FlashForge's 5.10 kernel and
+  gt9xx module): "IC Version: 911_1060", taps through QMP touch input give BTN_TOUCH and
+  ABS_MT_POSITION on event1, no I2C errors.
+- OCFS kernel (test-i2c-ocfs, a copy of test-ocfs-kernel's disk): goodix-ts reads
+  "IC Version: 911_1060", taps give BTN_TOUCH / ABS_MT events on event1, i2c0 ~290 interrupts
+  after a boot and four taps (no storm), no timeouts.
+- K1C (test-i2c-k1c from k1c-stock): touch reports read (I2C trace: 19 "finger down", the lift),
+  taps work the screen (update dialog cancelled, settings page opened), configuration memory at
+  0x50 read; "GTP init panel failed" at boot is as on the previous emulators. Once, on the
+  first start, a tap on the update dialog's Cancel did nothing (not repeated in three later
+  starts; the same golden printer on the installed emulators took it); not chased.
+Printers kept (off): test-i2c-c5-stock, test-i2c-ocfs, test-i2c-k1c, test-i2c-k1c-base.
