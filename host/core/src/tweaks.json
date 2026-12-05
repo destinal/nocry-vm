@@ -46,22 +46,6 @@
       "speedup": true
     },
     {
-      "id": "skip_bed_mesh",
-      "label": "Skip the bed mesh",
-      "description": "Load a saved flat bed mesh profile (\"flat\") at the print start instead of probing a new mesh. The profile is stored once: BED_MESH_CALIBRATE, BED_MESH_PROFILE SAVE=flat, and SAVE_CONFIG at the next Klipper restart.",
-      "layer": "live",
-      "applies": {"firmware": ["simpleaf"], "klipper_object": "bed_mesh"},
-      "value": {"kind": "switch", "default": "off"},
-      "read": {"object": "bed_mesh", "field": "profiles", "profile": "flat"},
-      "prepare": {"label": "Store the flat profile", "home_first": true, "gcode": ["BED_MESH_CALIBRATE", "BED_MESH_PROFILE SAVE=flat"],
-                  "after": "klipper-restart", "restart_gcode": "SAVE_CONFIG", "staged": "the flat bed mesh profile, saved into printer.cfg by SAVE_CONFIG"},
-      "apply": null,
-      "needs_agent": "Using the profile at every print start needs the printer agent (step 2): SimpleAF's START_PRINT loads a profile only when the slicer's start line says BED_MESH_PROFILE=flat, and no Klipper command changes that while it runs. Until then: scribbler run-test ID FILE --start \"START_PRINT ... BED_MESH_PROFILE=flat\".",
-      "undo": {"gcode": "BED_MESH_PROFILE REMOVE=flat", "after": "klipper-restart"},
-      "after": "klipper-restart",
-      "speedup": true
-    },
-    {
       "id": "skip_setup",
       "label": "Skip the first-start pages and calibration",
       "description": "The printer starts at its home screen, ready, instead of with its first-start pages and device calibration: what they leave in its storage when they end is written there while it is off (the screen's state, and the calibration results that calibration measures on this simulated printer: on the U1 nozzle offsets, a flat bed mesh, vibration compensation; the K1C's and K1 SE's self-check keeps none). Off again: removed, as the printer's own factory reset removes them.",
@@ -90,44 +74,16 @@
       "after": "next-start",
       "experimental": true,
       "speedup": true
-    },
-    {
-      "id": "fake_shaper",
-      "label": "Instant input shaping",
-      "description": "SHAPER_CALIBRATE and TEST_RESONANCES - from the console, the web pages, macros and the printer's own self-check or calibration - end at once with what the full test gave when this emulated printer was measured: the same console lines, the recommended shaper and frequency, the CSV files, input_shaper applied and the values staged for SAVE_CONFIG as the firmware itself does it. Only the shaking sweep with the accelerometer and the analysis are skipped (their recorded results are given instead). A call that was not measured that way (another axis set, test point or frequency range) runs for real. ACCELEROMETER_QUERY and MEASURE_AXES_NOISE stay real. A small Klipper extra of scribbler's (scribbler_instant) is put into the printer through its adb service while this is on, and taken out when it is off; Klipper restarts once to load or unload it, when idle.",
-      "warning": "Less faithful than the printer: the result is the one recorded on this emulated printer, not measured again. Leave it off to test accelerometers, the resonance test, its timing or what the printer does during it. Needs the printer's adb service (adb=on).",
-      "layer": "extra",
-      "applies": {"firmware": ["any"]},
-      "value": {"kind": "switch", "default": "off"},
-      "read": {"setting": "fake_shaper"},
-      "apply": {"setting": "fake_shaper"},
-      "undo": {"setting": "fake_shaper", "value": "off"},
-      "after": "klipper-restart",
-      "speedup": true
-    },
-    {
-      "id": "fake_mesh",
-      "label": "Instant bed mesh",
-      "description": "BED_MESH_CALIBRATE - from the console, the web pages, START_PRINT / PRINT_START and the printer's own self-check or calibration - ends at once with the mesh the probing gives on this emulated printer: the firmware's own command builds it from probe results, makes it the active mesh and keeps it as its profile (\"default\"; SAVE_CONFIG as usual), without probing. The results are those recorded when this printer was probed for real; at points that were not probed (another mesh size, an adaptive mesh) they come from the recorded bed, between its points. Two commands of scribbler's while it is on, no profile needed beforehand: SCRIBBLER_MESH_LOAD [NAME=flat|bed] [PROFILE=default] makes a level (flat) mesh or the recorded bed's the active one at once, at the configured points; SCRIBBLER_MESH_DEFINE NAME=... SHAPE=flat|bed names one for later. The same Klipper extra as Instant input shaping (scribbler_instant), put in through adb while either is on.",
-      "warning": "Less faithful than the printer: nothing is probed - a bed changed by `control` (bed_tilt_x, bed_bow ...) after the recording is not seen. Leave it off to test probing, load cells, the bed's shape or meshing. Needs the printer's adb service (adb=on).",
-      "layer": "extra",
-      "applies": {"firmware": ["any"]},
-      "value": {"kind": "switch", "default": "off"},
-      "read": {"setting": "fake_mesh"},
-      "apply": {"setting": "fake_mesh"},
-      "undo": {"setting": "fake_mesh", "value": "off"},
-      "after": "klipper-restart",
-      "speedup": true
     }
   ],
   "presets": {
     "print": {
-      "accurate": {"label": "Accurate", "about": "Real heating, heat soak and meshing: the printer as it is.",
-                   "settings": {"fast_heat": null, "heat_scale": null, "heat_soak": null, "skip_bed_mesh": null}},
-      "balanced": {"label": "Balanced", "about": "Fast heating only: the heaters' approach, holding and PID stay real; heat soak and meshing are as on the printer.",
-                   "settings": {"fast_heat": "on", "heat_scale": null, "heat_soak": null, "skip_bed_mesh": null}},
-      "fast": {"label": "Fast", "about": "Fast heating, no heat soak, and a saved flat mesh where the printer can use one (SimpleAF; using it at every print start needs the printer agent, step 2).",
-               "settings": {"fast_heat": "on", "heat_scale": null, "heat_soak": "off", "skip_bed_mesh": "on"}}
+      "accurate": {"label": "Accurate", "about": "Real heating and heat soak: the printer as it is.",
+                   "settings": {"fast_heat": null, "heat_scale": null, "heat_soak": null}},
+      "balanced": {"label": "Balanced", "about": "Fast heating only: the heaters' approach, holding and PID stay real; heat soak is as on the printer.",
+                   "settings": {"fast_heat": "on", "heat_scale": null, "heat_soak": null}},
+      "fast": {"label": "Fast", "about": "Fast heating and no heat soak.",
+               "settings": {"fast_heat": "on", "heat_scale": null, "heat_soak": "off"}}
     },
     "print_order": ["accurate", "balanced", "fast"],
     "hardware": {

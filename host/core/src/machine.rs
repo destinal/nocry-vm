@@ -1335,7 +1335,7 @@ impl Machine {
                 // the simulated heaters (heat_description): from the next start
                 self.meta["settings"][k] = check_heat_setting(k, v)?;
             } else if crate::tweaks::is_setting(k) {
-                // a live tweak (heat_soak, skip_bed_mesh): saved here, applied by `tweaks`
+                // a live tweak (heat_soak): saved here, applied by `tweaks`
                 self.meta["settings"][k] = crate::tweaks::check_setting(k, v).map_err(|e| anyhow!(e))?;
             } else if k == "network" && v.as_str() == Some("both") {
                 // Ethernet and Wi-Fi at once: only where the model has both (the K1 Max)
