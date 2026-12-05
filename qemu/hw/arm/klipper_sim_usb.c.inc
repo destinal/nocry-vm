@@ -152,12 +152,17 @@ static bool ku_is_config(const uint8_t *d, size_t room)
  * The firmware's table of descriptors: records of four words (wValue, wIndex, the address of
  * the descriptor, its length), the device's first.  Found by the record whose address leads to
  * a device descriptor in the image; the image's address is the flash's (no boot loader) or
- * that of a loader's end, whatever makes the record's address land on that descriptor.
+ * that of a loader's end, whatever makes the record's address land on that descriptor - first
+ * on a boundary of 256 bytes, else anywhere: a program copied to RAM at its start (an RP2040's,
+ * the BTT Eddy's) has its table and descriptors at RAM addresses, its image's place there
+ * wherever its linker put it.
  */
 static bool ku_read_table(KsUsb *u, const uint8_t *fw, size_t len)
 {
     size_t i, j;
+    int aligned;
 
+    for (aligned = 1; aligned >= 0; aligned--)
     for (i = 0; i + 16 <= len; i += 4) {
         uint32_t ptr = ku_le32(fw + i + 8), base;
 
@@ -167,7 +172,7 @@ static bool ku_read_table(KsUsb *u, const uint8_t *fw, size_t len)
         for (j = 0; j + 18 <= len; j++) {
             size_t r;
 
-            if (!ku_is_device(fw + j) || ptr - j < KU_FLASH || ((ptr - j) & 0xff)) {
+            if (!ku_is_device(fw + j) || ptr - j < KU_FLASH || (aligned && ((ptr - j) & 0xff))) {
                 continue;
             }
             base = ptr - j;

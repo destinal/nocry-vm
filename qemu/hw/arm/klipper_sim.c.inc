@@ -68,6 +68,8 @@ typedef struct KsHw {
     void (*pwm)(void *o, int pin, uint32_t cycle_ticks, uint32_t value, uint32_t value_max);   /* a timer's PWM on the pin */
     bool (*peek)(void *o, uint32_t addr, int size, uint32_t *value);   /* the chip's memory, as a program reads it */
     int (*canbus_id)(void *o, uint8_t uuid[6]);                /* a chip on CAN: its canbus_uuid, and its node id (-1: none); NULL: not on CAN */
+    /* an I2C transfer to `address` on the bus of these pins: `out` written, then `inlen` bytes read; false: not acknowledged (klipper_sim_ldc1612.c.inc) */
+    bool (*i2c)(void *o, int sda_pin, int scl_pin, int address, const uint8_t *out, int outlen, uint8_t *in, int inlen);
 } KsHw;
 
 typedef struct KsTimer KsTimer;
@@ -111,6 +113,7 @@ enum {
     KR_DEBUG_RESULT,
     KR_C5_TMC, KR_TRIGGER_THRESHOLD, KR_PARAM_VALUE, KR_PEEL_DATA, KR_PA_VALUE,      /* klipper_sim_c5.c.inc */
     KR_MCLIB_STATUS, KR_MCLIB_SLIP, KR_MCLIB_TIMING, KR_MCLIB_TIMING_RUN, KR_MCLIB_QUALITY,
+    KR_I2C_READ, KR_LDC_HOME_STATE,                 /* I2C, the LDC1612 (klipper_sim_ldc1612.c.inc) */
     KR_N
 };
 static const struct { const char *name, *args; } ks_rsps[KR_N] = {
@@ -164,6 +167,8 @@ static const struct { const char *name, *args; } ks_rsps[KR_N] = {
     [KR_MCLIB_TIMING] = { "mclib_timing", "oid max total samples d_integral d_samples hold_noise hold_samples" },
     [KR_MCLIB_TIMING_RUN] = { "mclib_timing_run", "oid run_max run_avg run_samples gap_max missed timer_max own_max serial_max timer_steal tick_steal" },
     [KR_MCLIB_QUALITY] = { "mclib_quality", "oid ripple ripple_samples" },
+    [KR_I2C_READ] = { "i2c_read_response", "oid response*" },
+    [KR_LDC_HOME_STATE] = { "ldc1612_home_state", "oid homing trigger_clock" },
 };
 
 /* ---- what an oid can be ---- */
@@ -172,7 +177,8 @@ enum { KO_NONE, KO_DIGITAL_OUT, KO_STEPPER, KO_ENDSTOP, KO_TRSYNC, KO_ANALOG_IN,
        KO_BUTTONS, KO_COUNTER, KO_NEOPIXEL, KO_FANCHECK, KO_PRES, KO_ZSTEP,
        KO_HX711S, KO_LCP, KO_SOS,       /* klipper_sim_kalico.c.inc */
        KO_PRES3, KO_STEP3,              /* klipper_sim_prtouch3.c.inc */
-       KO_PWM, KO_LIS2DW, KO_MCLIB };   /* klipper_sim_c5.c.inc */
+       KO_PWM, KO_LIS2DW, KO_MCLIB,     /* klipper_sim_c5.c.inc */
+       KO_I2C, KO_LDC };                /* klipper_sim_ldc1612.c.inc */
 
 typedef struct KsQueued {               /* a queue_digital_out not yet begun */
     uint64_t clock;
@@ -323,6 +329,19 @@ struct KsObj {
             uint32_t trigger_grams, trigger_ticks;
         } lcp;
         struct KsPr3 *pr3;                      /* either half of prtouch_v3 (klipper_sim_prtouch3.c.inc) */
+        struct {                                /* a device on an I2C bus (klipper_sim_ldc1612.c.inc) */
+            int sda, scl, address;
+            uint32_t rate;
+        } i2c;
+        struct {                                /* the LDC1612 */
+            int i2c, trsync;
+            uint32_t rest_ticks, threshold, trigger_clock, read;
+            uint64_t home_clock;
+            uint16_t sequence;
+            uint8_t data[48];
+            int count;
+            uint8_t homing, reason, error_reason;
+        } ldc;
         struct {                                /* its filter: second-order sections */
             int max, n, int_bits;
             int32_t raw[4][5];
@@ -407,6 +426,12 @@ struct KSim {
     struct KsC5 *c5;
     bool step_pulse;                    /* a step of a both-edge stepper goes to the board as a whole pulse (its "pins" are the firmware's own) */
     int pwm_max;
+    /* the I2C buses by name: the i2c_bus enumeration's value, BUS_PINS_<name> ("gpio20,gpio21": SDA, SCL) */
+    struct {
+        char name[16], pins[32];
+        int value;
+    } i2c_bus[24];
+    int ni2c_bus;
 };
 
 /* klipper_sim_c5.c.inc's, which the engine calls (each does nothing on other chips) */
@@ -2156,6 +2181,7 @@ static void ks_query_fancheck(KSim *k, const int64_t *a, const uint8_t *data, in
 #include "klipper_sim_prtouch.c.inc"
 #include "klipper_sim_kalico.c.inc"
 #include "klipper_sim_c5.c.inc"
+#include "klipper_sim_ldc1612.c.inc"
 
 /* ---- the commands the engine has a model of: name, its arguments in the handler's order ('*': bytes, the place holds their count) ---- */
 
@@ -2223,6 +2249,7 @@ static const struct KsCmd {
     KS_KALICO_COMMANDS
     KS_PRTOUCH3_COMMANDS
     KS_C5_COMMANDS
+    KS_LDC1612_COMMANDS
 };
 #define KS_NCMDS    ((int)(sizeof(ks_cmds) / sizeof(ks_cmds[0])))
 
@@ -2482,6 +2509,7 @@ static void ks_dict_leaf(void *ctx, int depth, char key[4][192], int index, cons
 {
     KSim *k = ctx;
 
+    ks_i2c_leaf(k, depth, key, text, is_string);
     if (depth == 2 && !strcmp(key[0], "commands") && !is_string) {
         int id = atoi(text);
 

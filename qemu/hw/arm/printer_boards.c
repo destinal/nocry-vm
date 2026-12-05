@@ -9313,7 +9313,7 @@ static void boards_init(MachineState *machine)
     mcu->uart_out = board_uart_out;
     if (d->rp2040[s->chip]) {
         /* an RP2040 (rp2040.c): its USB cable is the first "serial"; its firmware a .uf2 or the flash's image */
-        s->rp = rp2040_init(mcu, OBJECT(machine), d->mcu_name[s->chip], s->chip, s->uid_tag, serial_hd(0));
+        s->rp = rp2040_init(mcu, OBJECT(machine), d->mcu_name[s->chip], s->chip, s->uid_tag, s->sim_fw ? NULL : serial_hd(0));     /* (simulated: sim_chip_init()'s device has the cable) */
         if (machine->kernel_filename) {
             rp2040_load(s->rp, machine->kernel_filename);
         }

@@ -232,6 +232,15 @@ static unsigned sim_adc(void *opaque, int pin)
     if (channel >= 0) {
         return channel < 1000 ? board_adc_read(&s->link[s->chip], channel) : 0;
     }
+    if (s->rp) {
+        /* an RP2040: gpio26-29 are inputs 0-3 (the BTT Eddy's thermistor on 0); its temperature sensor 4, 0.706 V at 27 C, -1.721 mV/C */
+        if (pin == ks_pin_number(c->k, "ADC_TEMPERATURE", 15)) {
+            double t = ap_eddy_index(s) >= 0 ? ap_eddy_temp(s) : 25.0;
+
+            return MIN((unsigned)lround((0.706 - 0.001721 * (t - 27)) / 3.3 * 4096), 4095u);
+        }
+        return pin >= 26 && pin <= 29 && c->mcu->adc_read ? MIN(c->mcu->adc_read(c->mcu->board, pin - 26), 4095u) : 0;
+    }
     if (pin == ks_pin_number(c->k, "ADC_TEMPERATURE", 15)) {
         channel = 16;
     } else if (port == 0 && n < 8) {
@@ -318,6 +327,42 @@ static bool sim_spi(void *opaque, int cs_pin, const uint8_t *out, uint8_t *in, i
         return true;
     }
     return false;
+}
+
+/*
+ * An I2C transfer of the simulated chip: the BTT Eddy's LDC1612 (an RP2040's, on gpio20/21 at
+ * 0x2a: probe_attached.c.inc's eddy kind) - the same sensor model the emulated chip's I2C
+ * reaches, brought up to the machine's time before each part of the transfer.
+ */
+static void sim_ldc_catch_up(BoardState *s)
+{
+    ldc_advance(&s->ldc, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, ap_eddy_gap(s), ap_eddy_temp(s));
+}
+
+static bool sim_i2c(void *opaque, int sda_pin, int scl_pin, int address, const uint8_t *out, int outlen, uint8_t *in, int inlen)
+{
+    SimChip *c = opaque;
+    BoardState *s = c->board;
+    int n;
+
+    if (!s->rp || ap_eddy_index(s) < 0 || sda_pin != RP2040_PIN(20) || scl_pin != RP2040_PIN(21)) {
+        return false;
+    }
+    sim_ldc_catch_up(s);
+    if (!ldc_i2c_start(&s->ldc, address, false, 0x2a)) {
+        return false;
+    }
+    for (n = 0; n < outlen; n++) {
+        ldc_i2c_write(&s->ldc, out[n]);
+        sim_ldc_catch_up(s);            /* (out of sleep: its conversions are timed from now) */
+    }
+    if (inlen > 0) {
+        ldc_i2c_start(&s->ldc, address, true, 0x2a);
+        for (n = 0; n < inlen; n++) {
+            in[n] = ldc_i2c_read(&s->ldc);
+        }
+    }
+    return true;
 }
 
 /* an HX711: is a conversion ready; and (value != NULL) it is read, which starts the next */
@@ -521,11 +566,56 @@ static void sim_chip_reset(void *opaque)
 
 #include "klipper_sim_c5_board.c.inc"
 
+/*
+ * A .uf2 file (an RP2040's: the BTT Eddy's firmware) as the flash it writes: its blocks of 512
+ * bytes each carry up to 476 bytes for a flash address (UF2's format: magic numbers at 0, 4
+ * and 508, the address at 12, the count at 16, the bytes from 32).  The image begins at the
+ * lowest address (an RP2040's flash: 0x10000000), gaps erased (0xff).  Anything else is left.
+ */
+static bool sim_uf2_block(const uint8_t *b)
+{
+    return ldl_le_p(b) == 0x0a324655 && ldl_le_p(b + 4) == 0x9e5d5157 && ldl_le_p(b + 508) == 0x0ab16f30 &&
+           ldl_le_p(b + 16) <= 476 && !(ldl_le_p(b + 8) & 1);     /* (flag 1: not for the main flash) */
+}
+
+static void sim_uf2_image(char **fw, size_t *len)
+{
+    const uint8_t *b = (const uint8_t *)*fw;
+    uint32_t lo = UINT32_MAX, hi = 0;
+    size_t at;
+    uint8_t *img;
+
+    if (*len < 512 || *len % 512 || !sim_uf2_block(b)) {
+        return;
+    }
+    for (at = 0; at + 512 <= *len; at += 512) {
+        if (sim_uf2_block(b + at)) {
+            lo = MIN(lo, ldl_le_p(b + at + 12));
+            hi = MAX(hi, ldl_le_p(b + at + 12) + ldl_le_p(b + at + 16));
+        }
+    }
+    if (lo >= hi || hi - lo > 16 * 1024 * 1024) {
+        return;
+    }
+    img = g_malloc(hi - lo);
+    memset(img, 0xff, hi - lo);
+    for (at = 0; at + 512 <= *len; at += 512) {
+        if (sim_uf2_block(b + at)) {
+            memcpy(img + (ldl_le_p(b + at + 12) - lo), b + at + 32, ldl_le_p(b + at + 16));
+        }
+    }
+    g_free(*fw);
+    *fw = (char *)img;
+    *len = hi - lo;
+}
+
+
 static void sim_chip_init(BoardState *s)
 {
     static const KsHw hw = {
         .send = sim_send, .wake_at = sim_wake_at, .pin_out = sim_pin_out, .pin_input = sim_pin_input, .pin_in = sim_pin_in,
         .adc = sim_adc, .tmc = sim_tmc, .spi = sim_spi, .gauge = sim_gauge, .leds = sim_leds, .restart = sim_reset_command, .say = sim_say,
+        .i2c = sim_i2c,
     };
     SimChip *c = g_new0(SimChip, 1);
     const char *name = s->d->mcu_name[s->chip];
@@ -538,7 +628,7 @@ static void sim_chip_init(BoardState *s)
 
     /* a chip whose only line is its USB port (an STM32F103: the SV08's; an AT32F415: a U1 head) is simulated on that port */
     bool on_can = s->can_id && *s->can_id;
-    bool on_usb = (s->d->stm32[s->chip] || s->d->at32[s->chip] == AT32_F415) && !on_can;
+    bool on_usb = (s->d->stm32[s->chip] || s->d->at32[s->chip] == AT32_F415 || s->rp) && !on_can;
 
     if ((s->d->at32[s->chip] && !on_usb) || (s->d->family[s->chip] == GD32_H737 && !s->d->creator5[s->chip])) {
         error_report("sim: chip \"%s\" is of a kind that has no simulated model yet (the K1 family's chips have, those on USB and the Creator 5's)", name);
@@ -549,6 +639,7 @@ static void sim_chip_init(BoardState *s)
         exit(1);
     }
     sim_c5_firmware(&fw, &fw_len);      /* (a .hex: its image) */
+    sim_uf2_image(&fw, &fw_len);        /* (a .uf2: the flash it writes) */
     json = sim_find_dictionary((const uint8_t *)fw, fw_len, &json_len, &at, &zlen);
     if (!json) {
         error_report("sim: no Klipper dictionary in %s: chip \"%s\" cannot be simulated (emulate it)", s->sim_fw, name);
@@ -604,6 +695,25 @@ static void sim_chip_init(BoardState *s)
         if (!ksusb_init(c->usb, &hw_usb, (const uint8_t *)fw, fw_len, c->mcu->uid, why, sizeof(why))) {
             error_report("sim: chip \"%s\" (%s): %s - emulate it", name, s->sim_fw, why);
             exit(1);
+        }
+        if (s->rp) {
+            /* an RP2040's serial number: its flash's unique id in 16 hex digits, as the emulated chip has it (rp2040.c) */
+            int d = ku_find(c->usb, 0x0100, 0), si = d >= 0 && c->usb->desc[d].data[16] ? ku_find(c->usb, 0x0300 | c->usb->desc[d].data[16], 0x0409) : -1;
+            char hex[17];
+            uint8_t str[2 + 32];
+            int i;
+
+            rp2040_serial(s->rp, hex);
+            str[0] = sizeof(str);
+            str[1] = 3;
+            for (i = 0; i < 16; i++) {
+                str[2 + 2 * i] = hex[i];
+                str[3 + 2 * i] = 0;
+            }
+            if (si >= 0) {
+                memcpy(c->usb->desc[si].data, str, sizeof(str));
+                c->usb->desc[si].len = sizeof(str);
+            }
         }
         c->usb_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sim_usb_up, c);
         qemu_chr_fe_init(&c->usb_chr, serial_hd(0), &error_fatal);

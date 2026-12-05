@@ -165,6 +165,12 @@ static void t_say(void *o, const char *text)
 static const char *t_both_edge = "STEPPER_BOTH_EDGE";     /* the dictionary's name for stepping on both edges */
 static const char *t_too_close = "Timer too close";       /* the firmware's line for a late timer (not stock) */
 
+/* command n's number (from 0; KS_NCMDS: the one without a model): 1 on, and past 127 below the responses' numbers */
+static int t_cmd_number(int n)
+{
+    return n + 1 <= 127 ? n + 1 : -(KR_N + 1 + (n + 1 - 127));
+}
+
 /* a dictionary of every command and response the engine knows, numbered as they stand in its tables, and one command it does not */
 static char *t_dictionary(bool stock)
 {
@@ -184,9 +190,9 @@ static char *t_dictionary(bool stock)
             a += l;
             a += *a == ' ';
         }
-        p += sprintf(p, "\":%d,", i + 1);
+        p += sprintf(p, "\":%d,", t_cmd_number(i));
     }
-    p += sprintf(p, "\"config_thermocouple oid=%%c spi_oid=%%c thermocouple_type=%%c\":%d},\"responses\":{", KS_NCMDS + 1);
+    p += sprintf(p, "\"config_thermocouple oid=%%c spi_oid=%%c thermocouple_type=%%c\":%d},\"responses\":{", t_cmd_number(KS_NCMDS));
     for (i = 0; i < KR_N; i++) {
         const char *a = ks_rsps[i].args;
 
@@ -234,10 +240,10 @@ static int t_cmd_id(const char *name)
 
     for (i = 0; i < KS_NCMDS; i++) {
         if (!strcmp(ks_cmds[i].name, name)) {
-            return i + 1;
+            return t_cmd_number(i);
         }
     }
-    return KS_NCMDS + 1;
+    return t_cmd_number(KS_NCMDS);
 }
 
 static void t_run(uint64_t until)
@@ -950,6 +956,112 @@ static void test_prtouch3(void)
 
 #include "klipper_sim_c5_test.c.inc"
 
+/* ---- I2C and the LDC1612 (klipper_sim_ldc1612.c.inc): the sensor model the board has, on gpio20/21 at 0x2a ---- */
+
+#include "../misc/scribbler_ldc1612.h"
+
+static Ldc1612 t_ldc;
+static double t_ldc_gap;
+
+static bool t_i2c(void *o, int sda, int scl, int address, const uint8_t *out, int outlen, uint8_t *in, int inlen)
+{
+    int n;
+
+    if (sda != 20 || scl != 21) {
+        return false;
+    }
+    ldc_advance(&t_ldc, T.k->now / T_FREQ, t_ldc_gap, 25);
+    if (!ldc_i2c_start(&t_ldc, address, false, 0x2a)) {
+        return false;
+    }
+    for (n = 0; n < outlen; n++) {
+        ldc_i2c_write(&t_ldc, out[n]);
+        ldc_advance(&t_ldc, T.k->now / T_FREQ, t_ldc_gap, 25);
+    }
+    if (inlen) {
+        ldc_i2c_start(&t_ldc, address, true, 0x2a);
+        for (n = 0; n < inlen; n++) {
+            in[n] = ldc_i2c_read(&t_ldc);
+        }
+    }
+    return true;
+}
+
+/* the reading the sensor gives with the coil d mm over the bed (no noise) */
+static uint32_t t_ldc_code(double d)
+{
+    return (uint32_t)(ldc_freq(&t_ldc, d, 25) * 268435456.0 / ldc_fref(&t_ldc) + 0.5);
+}
+
+static void test_ldc1612(void)
+{
+    static const uint8_t id[] = { 0x7e }, wrong[] = { 0x08, 0, 0 };
+    static const uint8_t setup[][3] = {
+        { 0x14, 0x10, 0x01 },           /* CLOCK_DIVIDERS0: FIN 1, FREF 1 */
+        { 0x08, 0x02, 0xbc },           /* RCOUNT0 700: 11200 periods of 12 MHz, about 0.93 ms a conversion */
+        { 0x10, 0x00, 0x0c },           /* SETTLECOUNT0 */
+        { 0x1a, 0x16, 0x01 },           /* CONFIG: awake, CLKIN's clock */
+    };
+    TMsg *m;
+    uint32_t v, far, near;
+    unsigned i;
+
+    t_new(false);
+    T.k->hw.i2c = t_i2c;
+    ldc_init(&t_ldc);
+    t_ldc.noise_hz = 0;
+    t_ldc_gap = 3.0;
+    t_configure(3);
+    CMD(110, "config_trsync", L(0));
+    CMD(111, "config_i2c", L(1));
+    CMD(112, "config_ldc1612", L(2), L(1));
+    CMD(120, "finalize_config", L(1));
+    CMD(121, "i2c_set_sw_bus", L(1), L(21), L(20), L(5), L(0x2a));     /* SCL, SDA: 100 kHz at this 1 MHz chip */
+    /* the ids Klipper checks */
+    t_cmd_data(130, "i2c_read", id, 1, 1, 3, L(1), L(1), L(2));
+    m = t_last(KR_I2C_READ);
+    CHECK(m && m->v[0] == 1 && m->dlen == 2 && m->data[0] == 0x54 && m->data[1] == 0x49);
+    for (i = 0; i < sizeof(setup) / sizeof(setup[0]); i++) {
+        t_cmd_data(140 + i, "i2c_write", setup[i], 3, 1, 2, L(1), L(3));
+    }
+    CHECK(!T.k->shutdown && t_ldc.reg[0x08] == 700 && ldc_converting(&t_ldc));
+    far = t_ldc_code(3.0);
+    near = t_ldc_code(1.0);
+    CHECK(near > far);
+    /* a reading every 0.93 ms, looked for every 0.5 ms: 12 samples to a sensor_bulk_data */
+    CMD(1000, "query_ldc1612", L(2), L(500));
+    t_run(40000);
+    m = t_last(KR_BULK_DATA);
+    CHECK(m && m->dlen == 48);
+    v = m ? (uint32_t)m->data[0] << 24 | m->data[1] << 16 | m->data[2] << 8 | m->data[3] : 0;
+    CHECK(v == far);
+    CHECK(t_count(KR_BULK_DATA) >= 3 && t_count(KR_BULK_DATA) <= 4);
+    CMD(40001, "query_status_ldc1612", L(2));
+    m = t_last(KR_BULK_STATUS);
+    CHECK(m && m->v[1] == 40001 && m->v[2] > 0 && m->v[3] == (int64_t)t_count(KR_BULK_DATA) && m->v[4] % 4 == 0);
+    /* homing from 50000: the coil comes down past the threshold (2 mm's reading) at 60000 */
+    CMD(45000, "trsync_start", L(0), L(46000), L(5000), L(4));
+    CMD(45001, "ldc1612_setup_home", L(2), L(50000), L(t_ldc_code(2.0)), L(0), L(1), L(2));
+    t_ldc_gap = 1.0;                    /* (before homing begins: no trigger) */
+    t_run(48500);
+    CHECK(!t_last(KR_TRSYNC_STATE) || t_last(KR_TRSYNC_STATE)->v[1] == 1);
+    t_run(52000);
+    m = t_last(KR_TRSYNC_STATE);
+    CHECK(m && m->v[1] == 0 && m->v[2] == 1);
+    CMD(52001, "query_ldc1612_home_state", L(2));
+    m = t_last(KR_LDC_HOME_STATE);
+    CHECK(m && m->v[1] == 0 && m->v[2] >= 50000 && m->v[2] < 51500);
+    CHECK(t_last(KR_TRSYNC_STATE)->v[3] == m->v[2]);  /* (triggered once the look's reads were done) */
+    (void)near;
+    /* homing off; the sensor stops; a device that does not answer stops the chip */
+    CMD(52002, "ldc1612_setup_home", L(2), L(0), L(0), L(0), L(0), L(0));
+    CMD(52003, "query_ldc1612", L(2), L(0));
+    CHECK(!T.k->shutdown);
+    CMD(52004, "i2c_set_sw_bus", L(1), L(21), L(20), L(5), L(0x2b));
+    t_cmd_data(52005, "i2c_write", wrong, 3, 1, 2, L(1), L(3));
+    CHECK(T.k->shutdown && strstr(T.k->error, "NACK"));
+}
+
 int main(void)
 {
     test_numbers();
@@ -967,6 +1079,7 @@ int main(void)
     test_probe_adc();
     test_prtouch3();
     test_c5();
+    test_ldc1612();
     printf("%d checks, %d failed\n", t_checks, t_failed);
     return t_failed != 0;
 }
