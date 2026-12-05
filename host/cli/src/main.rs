@@ -58,6 +58,8 @@ const USAGE: &str = "usage: scribbler <command>
                                      firmware needed): their clocks against this computer's, how far behind they
                                      run, the slow-down that makes, messages a second. For reports of a slow printer
   start ID | stop ID                 switch a printer on (it goes on running by itself) or off
+  window ID close|open               close (hide) or reopen the printer's window in the running launcher;
+                                     the printer is left as it is (running or off)
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2,
@@ -546,6 +548,16 @@ fn go(args: &[String]) -> Result<()> {
         "start" => {
             if let Some(note) = id()?.start()? {
                 println!("{note}");
+            }
+        }
+        "window" => {
+            // close (hide) or reopen a printer's window in the running launcher; the printer is
+            // left as it is (running or off). Nothing to do when no launcher is open.
+            let m = id()?;
+            match args.get(2).map(String::as_str) {
+                Some("close") => scribbler_core::recipe::ask_launcher("--close", &m.id),
+                Some("open") => scribbler_core::recipe::ask_launcher("--show", &m.id),
+                _ => bail!("window ID close|open"),
             }
         }
         "stop" => id()?.stop()?,

@@ -283,16 +283,24 @@ fn text(v: &Value) -> String {
     }
 }
 
-/// Asks the launcher that is open on this computer, if one is, to show the printer's window
-/// (its "--show ID" request: a line in a file beside its lock).
-pub fn show_in_launcher(id: &str) {
+/// Asks the launcher that is open on this computer, if one is, to run a window request on the
+/// printer's window: a line beside its lock (`--show ID` to open and raise it, `--close ID` to
+/// close/hide it), the same request a second `scribbler-gui` would hand the open launcher. Nothing
+/// happens when no launcher is open - there is then no launcher window to act on.
+pub fn ask_launcher(verb: &str, id: &str) {
     let work = paths::work();
     if !work.join("launcher.lock").exists() {
         return;
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(work.join("launcher-request")) {
-        let _ = writeln!(f, "--show {id}");
+        let _ = writeln!(f, "{verb} {id}");
     }
+}
+
+/// Asks the launcher that is open on this computer, if one is, to show the printer's window
+/// (its "--show ID" request: a line in a file beside its lock).
+pub fn show_in_launcher(id: &str) {
+    ask_launcher("--show", id);
 }
 
 /// The adb daemon to put on a new printer of `model`: `given`, else the one that comes with

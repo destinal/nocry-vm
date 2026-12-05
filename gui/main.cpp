@@ -2238,6 +2238,19 @@ public:
         return w;
     }
 
+    // Close (hide) the printer's window without stopping the printer: the window is kept, so
+    // openWindow shows it again. Closed quietly, as removePrinter does, so no "still running"
+    // question pops up for a script; the printer goes on running either way.
+    void closeWindow(const QString &id)
+    {
+        if (PrinterWindow *w = windows.value(id)) {
+            const bool wasQuiet = w->quiet;
+            w->quiet = true;
+            w->close();
+            w->quiet = wasQuiet;
+        }
+    }
+
 protected:
     void closeEvent(QCloseEvent *e) override
     {
@@ -2911,7 +2924,7 @@ int main(int argc, char **argv)
         return d.exec();
     }
     // One launcher for a place of printers.  A second start (a shortcut clicked again, or
-    // "--show ID" / "--start ID" from a script) hands its request to the one that is open and
+    // "--show ID" / "--start ID" / "--close ID" from a script) hands its request to the one that is open and
     // ends: each launcher opens windows of its own on the same printers, and with several the
     // desk fills with doubles.  The request is a line in a file beside the lock; the open
     // launcher watches the directory.  Not for the picture-taking modes (--selftest...).
@@ -3035,10 +3048,12 @@ int main(int argc, char **argv)
     }
 
     auto request = [&m](const QString &what, const QString &id) {
-        if ((what == "--show" || what == "--start") && !id.isEmpty()) {
+        if ((what == "--show" || what == "--start" || what == "--close") && !id.isEmpty()) {
             m.selectId(id);
             if (what == "--start")
                 QTimer::singleShot(900, [&m] { m.startSelected(); });
+            else if (what == "--close")
+                QTimer::singleShot(900, [&m, id] { m.closeWindow(id); });
             else
                 QTimer::singleShot(900, [&m, id] { m.openWindow(id); });
         } else {
@@ -3126,11 +3141,12 @@ int main(int argc, char **argv)
     }
 
     // --show PRINTER: with that printer's window open (a printer started from the command line
-    // has no window of its own);  --start PRINTER: switch it on first, as the Start button does
+    // has no window of its own);  --start PRINTER: switch it on first, as the Start button does;
+    // --close PRINTER: close (hide) that printer's window, the printer left as it is (running or off)
     // --selftest OUT.png [PRINTER [TAB]]: the manager's picture
     // --selftest-window PRINTER OUT.png [SECONDS [X Y]]: a printer's window (the printer is not started)
     const QStringList args = app.arguments();
-    if ((args.value(1) == "--show" || args.value(1) == "--start") && args.size() >= 3) {
+    if ((args.value(1) == "--show" || args.value(1) == "--start" || args.value(1) == "--close") && args.size() >= 3) {
         request(args[1], args[2]);
     } else if (args.value(1) == "--selftest" && args.size() >= 3) {
         m.quiet = true;
