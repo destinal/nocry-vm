@@ -11603,3 +11603,80 @@ the Eddy's chip is not in `status`'s chips list (it is in the run's description 
 Checks: KLIPPER_SIM_TEST 233/0, KLIPPER_SIM_USB_TEST 59/0, PRINTER_BOARDS_TEST 103/0 on e2cf953's tree (its qemu/ the
 same bytes as my private arm build); cargo test core 239/0 on 4efe55d's tree. Printers of mine, off: test-k1max-cfsc and
 test-k1c-cfsc (chips=simulated, fast_heat=on), test-eddy-k1c-sim (Eddy kind=firmware; the bed was tilted by `control` for the scan).
+
+## Session state, 2026-12-04 (late) — coordination summary
+
+Everything below is pushed and installed unless marked. Install = emulators (vm/build) + CLI
+(host/target/release/scribbler) + GUI (gui/build/scribbler-gui) from install-src at the named
+commit; the owner's running launcher is an OLD build (0.1.7, PID 269241) and only picks up new
+GUI/CLI features when the owner restarts it.
+
+### Landed this session
+- **Simulated chips — the planned set is complete and PROVEN** (simchips::PROVEN): k1c, k1,
+  k1-max, k1-se, k1c-cfsc, k1max-cfsc, ender3-v3-ke, cr10-se, sovol-sv08, flashforge-creator5,
+  flashforge-creator5-pro; plus the attachable Klipper CAN toolhead (STM32F103) and BTT Eddy
+  (RP2040, USB) runnable `kind=simulated`. A general engine bug was fixed on the way
+  (endstop_query_state reported the query time, not the firmware's nextwake — every simulated
+  trigger came out as late as Klipper allowed; 5cfddd6). CPU: simulated chips cost ~1/4 of
+  emulated (e.g. a SimpleAF K1C's three chips 6-9 % vs 22-32 % of a core; a Creator 5's four
+  chips ~9.5 % vs ~75 %).
+- **Dynamic slow-down overhauled** (fd86378, 35059a0, 7a3354f): the board watch slows a printer
+  ONLY when its chips actually see Klipper late (or something moves / a probe or start-up is
+  active). Idle printers sit at 1.00 (was: slowed every few seconds, up to 20x); homing/probing
+  are several times faster (SimpleAF K1C G28 273->65 s, 5x5 mesh 15-38 min -> ~6 min; Creator 5
+  G28 159->48 s); the CR-10 SE key21 homing timeout stays fixed even under heavy load; Klipper's
+  chip config at start counts as time-critical so starts survive a busy host. ScribblerClock
+  gained 3 appended int32 fields — restart printers WHOLE after installing anything that touches it.
+  Left (low priority): fast_idle (uncommitted, in ffj2/src), the Creator 5 chips' idle lag.
+- **usb_composite** (EXPERIMENTAL, opt-in, off by default): camera+stick as one bulk-only USB
+  device on the DWC2 root port, no hub — ~30 % of a core saved while the camera streams, SOF
+  IRQs ~7000/s -> ~47/s. On the Creator 5, the K1 family and the Nebula Pad. Stock Creality
+  firmware: a scribbler-owned udev rule (never edits Creality's) lets the camera service start;
+  removed cleanly when off.
+- **Emulator faithfulness fixes:** DesignWare I2C does the automatic repeated start on a
+  direction change (+ STOP/idle, status bits, abort, 64-deep FIFOs; 6bc5e89) — this unblocked
+  touch under Ingenic's SDK I2C driver, which OCFS's kernel needs; the Creator 5 camera carries
+  its real id 05a3:9230 (14e35ee); simulated Creator 5 chips count a late timer instead of
+  shutting down, as Kalico does (9dbc5e7).
+- **The guest stays vanilla (owner rule, 2026-12-04):** scribbler must never edit printer.cfg
+  NOR any of Klipper's files (no `.pth`, no includes, no SAVE_CONFIG by us) — it changes nothing
+  on the printer's disk except nocry-adbd, because people develop against the real system. The
+  Instant input-shaping/bed-mesh tweaks were REMOVED from the shipped set (f42a87a); their code +
+  recorded per-model results stay as a loadable component for a user's OWN Klipper hook
+  (host/core/src/instant/*, documented in docs/klipper-hooking.md). An in-emulator ptrace/inject
+  loader was declined (model safeguards + an own-model fork both declined; it's a general code-
+  injection capability); the owner will hook Klipper with their own tool (Frida/own).
+- **New dev seam:** `scribbler freeze ID [--timeout S] [-- CMD]` / `scribbler thaw ID` pauses a
+  printer's whole virtual clock (board + every chip, QMP stop/cont) so an external tool can
+  attach to klippy with no chip timeouts; auto-thaw timeout; no cpu-timers.c change needed
+  (19fb84a). `scribbler window ID close|open` closes/reopens a printer's launcher window without
+  stopping it (0a14f28; effective after the owner next restarts the launcher). Recipes: k2-stock
+  golden made + SHIPPED (6e2a0dc). docs/fidelity.md (the four levels of faithfulness) and
+  docs/klipper-hooking.md added.
+
+### OCFS (separate public repo destinal/OpenCreator-from-Scratch)
+Phases 1-2 done and pushed; the kernel (from Ingenic's public X2600 SDK, our own device tree)
+boots an emulated Creator 5 Pro with Klipper/screen/Wi-Fi/camera. Clean-room CR1-CR6/CR8
+implemented from specs + the dirty room's amendments (the chip-flash protocol is NOT XMODEM;
+soc_mcu has no virtual UART; the PWM clock is 384 MHz — all verified). Phase 3 (Buildroot rootfs)
+PAUSED mid-build for host load — resume with `./build.sh rootfs` (it continues from where it
+stopped). The dirty room's FlashForge-modules-vs-SDK analysis is in docs/flashforge-modules.md.
+Owner decisions recorded at the top of OCFS docs/plan.md.
+
+### Pending / queued (scribbler)
+- Public Creator 5 recipe (FlashForge public OTA + OpenCreator installer) — owner OK'd, queued.
+- Simulated-device registration API, then the U1's simulated chips on it — owner OK'd, start once
+  the engine jobs' commits settle (they have).
+- Emulator gaps for on-target OCFS tests: the GD32H737 ROM bootloader (ISP/CR5) and the N32 IAP
+  boot stage (CR4) aren't modelled; undriven GPIO inputs read 0 (no pull-ups).
+- Smaller: the emulated HX711 gauges read in lockstep (emulated K1 CFS-C probing noisier — make
+  them free-run); the emulated KE needs a Sonix camera identity; btt-eddy UI/help loose ends; a
+  serialqueue-None shutdown seen at some starts.
+
+### NEXT DIRECTION the owner wants (2026-12-04)
+- **Independent hardware configuration:** a printer's hardware model as a first-class thing that
+  can be imported from printer.cfg ONCE and then edited by hand, or built from scratch — not just
+  re-derived from printer.cfg each start. Builds on `scribbler hw ID ...` (printers-from-parts).
+- **Improve the GUI's configuration options** — that part of the GUI (the Hardware/config pane)
+  is a mess and needs reworking.
+- **A UX review of scribbler's GUI overall**, with prioritized improvement suggestions.
