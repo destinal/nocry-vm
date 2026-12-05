@@ -7,7 +7,8 @@
  * 640x480, 1280x720, 1920x1080 (and res= when it is none of those), at fps= and the usual lower
  * rates (15 -> 15, 10, 5; 30 -> 30, 15, 10, 5): never above fps=, so a streamer that takes the
  * highest rate listed gets fps=; the default frame is res= at fps=.  Its id is
- * 1d6b:0102 (the Linux Foundation's webcam gadget: a generic UVC camera, no maker's id borrowed).
+ * 1d6b:0102 (the Linux Foundation's webcam gadget: a generic UVC camera, no maker's id borrowed),
+ * or with identity=flashforge the Creator 5's camera's (uvc_cam_id()).
  *
  * Two ways to stream (transfer=):
  * - bulk (default): one bulk IN endpoint, as some real cameras do and Linux's uvcvideo takes.
@@ -557,7 +558,8 @@ static const USBDescStrings uvc_strings = {
  * FlashForge's software by its v4l2 name alone: run.sh's camera update looks for a /dev/video*
  * whose name is "Integrated Camera: Integrated C" (uvcvideo's product ": " function string, cut
  * at 31 characters), firmwareExe for one beginning "Integrated Camera".  Product and function
- * string are so; the id stays the emulator's own (the module's VID:PID was not found published).
+ * string are so, and its USB id (uvc_cam_id()); the maker's string is not known (it differs
+ * between the camera's firmware versions) and stays the emulator's.
  */
 static const USBDescStrings uvc_strings_flashforge = {
     [STR_MANUFACTURER] = "scribbler",
@@ -1020,6 +1022,21 @@ const char * const *uvc_cam_strings(UvcCam *s)
     return s->creality ? uvc_strings_creality : s->flashforge ? uvc_strings_flashforge : uvc_strings;
 }
 
+/*
+ * Its id: the Creator 5's camera's own with identity=flashforge (05a3:9230, a Sunplus design:
+ * OpenCreator's docs, printer-facts.md and hardware.md; bcdDevice is its firmware's version as
+ * OpenCreator's installer reads it, flash-camera-firmware.sh - 1224 as FlashForge ship it, 1226
+ * once that installer has flashed the camera; a 1224 camera it tries to flash, which the emulated
+ * one does not take: a warning, the install goes on); else the emulator's own (1d6b:0102).
+ */
+USBDescID uvc_cam_id(UvcCam *s)
+{
+    if (s->flashforge) {
+        return (USBDescID) { .idVendor = 0x05a3, .idProduct = 0x9230, .bcdDevice = 0x1224 };
+    }
+    return (USBDescID) { .idVendor = 0x1d6b, .idProduct = 0x0102, .bcdDevice = 0x0100 };
+}
+
 bool uvc_cam_iso(UvcCam *s)
 {
     return s->conf.iso;
@@ -1096,9 +1113,10 @@ static void uvc_realize(USBDevice *dev, Error **errp)
                                     .bDeviceProtocol = 1, .bMaxPacketSize0 = 64, .bNumConfigurations = 1, .confs = &s->conf_full };
     s->dev_high = s->dev_full;
     s->dev_high.confs = &s->conf_high;
-    s->desc = (USBDesc) { .id = { .idVendor = 0x1d6b, .idProduct = 0x0102, .bcdDevice = 0x0100,
-                                  .iManufacturer = STR_MANUFACTURER, .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIALNUMBER },
-                          .full = &s->dev_full, .high = &s->dev_high, .str = uvc_cam_strings(s->cam) };
+    s->desc = (USBDesc) { .id = uvc_cam_id(s->cam), .full = &s->dev_full, .high = &s->dev_high, .str = uvc_cam_strings(s->cam) };
+    s->desc.id.iManufacturer = STR_MANUFACTURER;
+    s->desc.id.iProduct = STR_PRODUCT;
+    s->desc.id.iSerialNumber = STR_SERIALNUMBER;
     dev->usb_desc = &s->desc;
     usb_desc_create_serial(dev);
     usb_desc_init(dev);

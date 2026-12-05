@@ -279,11 +279,12 @@ static void comp_realize(USBDevice *dev, Error **errp)
                                     .bDeviceProtocol = camera ? 1 : 0, .bMaxPacketSize0 = 64, .bNumConfigurations = 1, .confs = &s->conf_full };
     s->dev_high = s->dev_full;
     s->dev_high.confs = &s->conf_high;
-    /* with the camera: its own id (scribbler-uvc's, 1d6b:0102); a card reader alone: the Linux Foundation's multifunction gadget */
-    s->desc = (USBDesc) { .id = { .idVendor = 0x1d6b, .idProduct = camera ? 0x0102 : 0x0104,
-                                  .bcdDevice = 0x0100, .iManufacturer = UVC_STR_MANUFACTURER, .iProduct = UVC_STR_PRODUCT,
-                                  .iSerialNumber = UVC_STR_SERIALNUMBER },
+    /* with the camera: its id (scribbler-uvc's: 1d6b:0102, identity=flashforge the Creator 5's camera's); a card reader alone: the Linux Foundation's multifunction gadget */
+    s->desc = (USBDesc) { .id = camera ? uvc_cam_id(s->cam) : (USBDescID) { .idVendor = 0x1d6b, .idProduct = 0x0104, .bcdDevice = 0x0100 },
                           .full = &s->dev_full, .high = &s->dev_high, .str = s->strings };
+    s->desc.id.iManufacturer = UVC_STR_MANUFACTURER;
+    s->desc.id.iProduct = UVC_STR_PRODUCT;
+    s->desc.id.iSerialNumber = UVC_STR_SERIALNUMBER;
 
     if (s->storage) {
         /* as usb-storage does (dev-storage-classic.c): the drive goes from this device to its SCSI disk */

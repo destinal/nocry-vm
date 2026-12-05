@@ -23,7 +23,7 @@
 //!   answers what the K1 family's stock camera service asks of Creality's camera module (an
 //!   extension unit with its firmware string: scribbler_uvc.c says what and why), so cam_app
 //!   streams it as its own camera - or flashforge: named as the Creator 5's camera ("Integrated
-//!   Camera"), which is all FlashForge's software looks for. A model's own camera says its identity.
+//!   Camera"), which is all FlashForge's software looks for, with its USB id (05a3:9230). A model's own camera says its identity.
 //! - A model whose printers have a camera of their own (attachments.json "places": "builtin")
 //!   gets it at `create` (`builtin`): the Creator 5 and Creator 5 Pro.
 //!

@@ -31,6 +31,8 @@ void uvc_cam_free(UvcCam *c);
 const USBDescIfaceAssoc *uvc_cam_iad(UvcCam *c, bool high);
 /* the strings of its identity, indexed by UVC_STR_* */
 const char * const *uvc_cam_strings(UvcCam *c);
+/* the USB id of its identity (idVendor, idProduct, bcdDevice) */
+USBDescID uvc_cam_id(UvcCam *c);
 bool uvc_cam_iso(UvcCam *c);
 
 void uvc_cam_reset(UvcCam *c);
