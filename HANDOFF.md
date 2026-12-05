@@ -11162,3 +11162,74 @@ on the SV08 binds the adapter at the start (not tried before).
 - Regression run: KLIPPER_SIM_TEST 209, PRINTER_BOARDS_TEST 96, USB 59, CAN 9 (committed tree),
   cargo test core 233 (dbd878f's tree), describe-all identical; the committed tree's arm and
   aarch64 emulators build. Not run: chip-check, mipsel/riscv64 builds (not touched), Windows/macOS.
+
+## EXPERIMENTAL usb_composite, third part: SimpleAF on the KE, and our udev rule on the stock firmware (2026-12-04/05)
+
+Follows "EXPERIMENTAL usb_composite, second part" above. Two changes after the owner's word:
+
+**1. SimpleAF on the Ender-3 V3 KE - snapshot `ke-simpleaf`.** From ke-stock (V1.1.0.12, model
+F005): `git clone https://github.com/pellcorp/creality.git /usr/data/pellcorp` with the printer's
+own git (e44d610), `installer.sh --install bltouch --mount Default` over our adb (EXIT=0, 18 min),
+power cycle, G28 homed xyz; 27 min in all. The pre-rooted firmware is only needed on a retail
+Nebula Pad (MODEL NEBULA); the KE (F005) and CR-10 SE (F003) install directly. NOTE: SimpleAF's
+S13mcu_update could not flash Kalico into the KE's two chips - Creality's loader does not answer on
+the emulated KE (/tmp/mcu_update.log "get_version /dev/ttyS1 fail"; boards.json nebula has no
+"chips": {"bootloader", "writable"} as k1 has) - so they keep Creality's Klipper firmware, and
+Kalico reaches "Printer is ready" with them all the same. A KE recipe (k1-simpleaf is K1-only:
+load cells) is not written. CR-10 SE: SimpleAF supports it (F003) - not tried here.
+
+usb_composite on the SimpleAF KE (test-cke-saf; ustreamer via Fluidd's /webcam/, 15 fps webcam;
+emulators BEFORE d4d3676, both modes on the same build; fast_heat on):
+
+| | hub | composite |
+|---|---|---|
+| board emulator, % of a core | 103, 108 | 99, 96 |
+| OTG IRQ/s (guest) | 6367, 6802; SOF on | 47, 47; SOF off |
+| speed factor | 1.43, 1.20 (load 11-12) | 1.20, 1.18 (load 17-31) |
+| ustreamer captured_fps | 14.9-15.0 | 14.9 |
+
+Sticks 5/5 unplug+plug with the stream on: automounted (2.2-3.2 s), sha256 equal, Moonraker lists
+usb/cktest.gcode, ustreamer back at 14-15 fps by itself, camera gap 2.1-2.3 s. A live
+`attach usb-rs485` refused with the reason (SEEN).
+
+**2. Stock firmware: no longer refused - our own udev rule instead** (boards.json k1/nebula
+"composite_stock_camera": "udev-rule"; composite.rs `sync_udev`). While usb_composite is on and
+the printer runs Creality's stock firmware (no SimpleAF in printer_data/config), scribbler puts
+/etc/udev/rules.d/61-scribbler-composite-camera.rules into rootfs_data's overlay upper (as
+ingenic.rs puts our services there; Creality's 60-persistent-v4l.rules is never touched): for
+ID_PATH ...otg_new-usb-0:1:1.0 (the device at 1-1) the main-video link and auto_uvc.sh at add, and
+auto_uvc.sh at remove (by DEVPATH .../1-1/1-1:1.0*), as theirs does for 1-1.N. Written only while
+the printer's storage is not in use: at `set` on a printer that is off, and by the run right before
+the board's emulator starts (a running printer gets it at its next start). Directories it had to
+make and the time of the directory that gained an entry are kept in the printer's folder
+(usb-composite-udev.json); turning the setting off removes the rule, those directories (if empty)
+and puts that time back (disk.rs: Fs::mtime, `sif PATH mtime N`). Under SimpleAF no rule (its
+ustreamer would fight Creality's cam_app for the camera). A factory reset empties the upper, rule
+included; with the setting still on it comes back at the next start. Said in the tweak's warning
+("CHANGES THE PRINTER'S SYSTEM").
+
+SEEN (my CLI build; fast_heat on):
+- Stock K1C (test-ck1c): with the rule in composite mode main-video-4 -> video4, /tmp/.cam_version
+  CCX2F3299 000100, cam_app started, mjpg_streamer on :8080; cam_app took 76 frames and exited on
+  "Unable to decode video frame" - in hub mode 73 frames, the same exit (the X2000 JPEG path, not
+  USB; the stock web camera's snapshot times out in both modes for that reason). After each stick
+  re-plug the link is back and auto_uvc.sh/cam_app run again; sticks automounted, sha256 equal.
+  v4l2-ctl streaming 15 fps: 71 % of a core, 47 IRQ/s, SOF off (hub, earlier: 87-89 %, ~5750/s).
+  Off: rule and the two directories gone; the overlay's /upper/etc listing and every rules file's
+  md5 equal to before, except asound.state and its directory's time, which the firmware rewrites at
+  each boot (this run was before the time was put back).
+- Stock KE (test-cke): the rule fires (main-video-4, auto_uvc.sh, cam_app starts) but cam_app
+  exits "open file /tmp/.cam_version failed" - EXACTLY as in hub mode: the KE's cam_util looks for a
+  Sonix camera ("Could not find/open sonix device"); identity=creality emulates the K1's camera.
+  An emulator gap for the KE's own camera, not composite's. Sticks 3/3 automounted, sha256 equal;
+  v4l2-ctl 15 fps: 77 % of a core, 47 IRQ/s (host load 29). Off (with the time put back, on/off
+  done while it was off): /upper/etc listing including its time and the rules' md5 IDENTICAL.
+- One KE start on the new emulators (d4d3676) ended in "Klipper shutdown: Unhandled exception"
+  (serialhdl _get_identify_data: serialqueue None - a chip line at start-up, not USB); not chased.
+
+composite.rs' header now names the camera's id as the Creator 5 camera's 05a3:9230, else
+1d6b:0102 (with the Creator 5 sim job's camera commit).
+
+Printers (stopped, kept): test-cke-saf (the ke-simpleaf source, usb_composite on), test-cke and
+test-ck1c (stock, off, rule removed). Numbers here are from emulators before d4d3676 (main
+installed it while this ran): redo pairs on one build when comparing with later ones.
