@@ -367,6 +367,7 @@ struct KSim {
     bool too_close_prints;              /* "Timer too close" is a line the firmware prints, not a reason to stop */
     int too_close_id;
     bool too_close_args;                /* ... with the clocks: "Timer too close waketime = %u,timer_read_time = %u" (the CFS-C line) */
+    bool too_close_counts;              /* ... counted, at most once a second: "Timer too close count=%u" (Kalico's Creator 5 builds) */
     const uint8_t *blob;                /* identify's data: the dictionary compressed, as the firmware has it */
     uint32_t blob_len;
     /* the line */
@@ -379,6 +380,9 @@ struct KSim {
     KsTimer **heap;
     int nheap, heap_cap;
     KsTimer stats_tm;
+    KsTimer late_tm;                    /* too_close_counts: the count's report */
+    uint32_t late_count;
+    uint64_t late_said;
     /* state */
     bool shutdown, configured, restarting;
     int shutdown_id;
@@ -727,6 +731,17 @@ static void ks_no_model(KSim *k, const char *command)
  * says "Timer too close": Klipper's stops; Creality's firmware prints it and does the thing
  * late.  The dictionary says which this firmware is.  True: go on, late.
  */
+static void ks_late_event(KSim *k, KsTimer *tm)
+{
+    uint8_t m[16];
+    int n = ks_put_vlq(m, k->too_close_id);
+
+    n += ks_put_vlq(m + n, k->late_count);
+    ks_send_block(k, m, n);
+    k->late_count = 0;
+    k->late_said = k->now;
+}
+
 static bool ks_too_close(KSim *k, uint64_t clock)
 {
     if (clock >= k->arrived) {
@@ -734,6 +749,20 @@ static bool ks_too_close(KSim *k, uint64_t clock)
     }
     if (k->too_close++ < 20) {
         ks_say(k, "late: \"%s\" came %.3f ms after what it schedules", k->doing ? k->doing : "?", (double)(k->arrived - clock) * 1000 / k->freq);
+    }
+    if (k->too_close_counts) {
+        /*
+         * Kalico's Creator 5 builds (d949eb53, src/sched.c): a timer whose time has passed runs
+         * at once instead of the chip stopping, and late_timer_task says how many there were, at
+         * most once a second (ks_late_event())
+         */
+        k->late_count++;
+        if (!k->late_tm.at) {
+            uint64_t at = k->late_said + (uint64_t)k->freq;
+
+            ks_timer_set(k, &k->late_tm, at > k->now ? at : k->now);
+        }
+        return true;
     }
     if (k->too_close_prints) {
         uint8_t m[16];
@@ -2468,6 +2497,9 @@ static void ks_dict_leaf(void *ctx, int depth, char key[4][192], int index, cons
                 k->too_close_prints = true;
                 k->too_close_id = id;
                 k->too_close_args = key[1][15] != 0;
+            } else if (!strcmp(key[1], "Timer too close count=%u")) {
+                k->too_close_counts = true;
+                k->too_close_id = id;
             }
             return;
         }
@@ -2609,6 +2641,9 @@ static void ks_clear(KSim *k)
     k->noid = 0;
     k->nheap = 0;
     k->stats_tm.at = 0;
+    k->late_tm.at = 0;
+    k->late_count = 0;
+    k->late_said = 0;
     k->shutdown = k->configured = k->restarting = false;
     k->crc = 0;
     k->moves = 0;
@@ -2641,6 +2676,7 @@ static KSim *ksim_new(const KsHw *hw, const char *chip, const char *json, size_t
         return NULL;
     }
     k->stats_tm.fn = ks_stats_event;
+    k->late_tm.fn = ks_late_event;
     ks_c5_init(k);
     return k;
 }

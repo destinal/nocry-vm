@@ -163,6 +163,7 @@ static void t_say(void *o, const char *text)
 }
 
 static const char *t_both_edge = "STEPPER_BOTH_EDGE";     /* the dictionary's name for stepping on both edges */
+static const char *t_too_close = "Timer too close";       /* the firmware's line for a late timer (not stock) */
 
 /* a dictionary of every command and response the engine knows, numbered as they stand in its tables, and one command it does not */
 static char *t_dictionary(bool stock)
@@ -201,7 +202,7 @@ static char *t_dictionary(bool stock)
         p += sprintf(p, "\":%d", i == KR_IDENTIFY ? 0 : -(i + 1));
     }
     T.output_id = 120;
-    p += sprintf(p, "},\"output\":{%s},", stock ? "" : "\"Timer too close\":120");
+    p += sprintf(p, "},\"output\":{%s%s%s},", stock ? "" : "\"", stock ? "" : t_too_close, stock ? "" : "\":120");
     p += sprintf(p, "\"config\":{\"CLOCK_FREQ\":%d,\"ADC_MAX\":4095,\"%s\":1,\"INITIAL_PINS\":\"PB3,!PA7\",\"MCU\":\"made-up\"},", (int)T_FREQ, t_both_edge);
     p += sprintf(p, "\"enumerations\":{\"pin\":{\"PA0\":[0,16],\"PB0\":[16,16],\"ADC_TEMPERATURE\":254},\"static_string_id\":{\"ADC out of range\":3,\"Move queue overflow\":4,"
                     "\"Command request\":5,\"Timer too close\":6,\"Missed scheduling of next digital out event\":7,\"Invalid oid type\":8,"
@@ -543,6 +544,27 @@ static void test_late_and_full(void)
     CHECK(T.k->shutdown && t_last(KR_SHUTDOWN)->v[1] == 6);
     CMD(5001, "queue_step", L(0), L(0), L(0), L(0));
     CHECK(t_last(KR_IS_SHUTDOWN) != NULL);
+
+    /* Kalico's Creator 5 builds: late timers run late, counted, the count said at most once a second */
+    t_too_close = "Timer too close count=%u";
+    t_new(false);
+    t_configure(1);
+    CMD(110, "config_stepper", L(0), L(20), L(21), L(-1), L(0));
+    CMD(120, "finalize_config", L(1));
+    T.edges[20] = 0;
+    CMD(5000, "queue_step", L(0), L(100), L(2), L(0));
+    CHECK(!T.k->shutdown && T.k->late_count == 1 && t_count(-1) == 0);
+    t_run(999999);
+    CHECK(T.edges[20] == 2 && t_count(-1) == 0);
+    t_run(1000000);
+    CHECK(t_count(-1) == 1 && T.k->late_count == 0 && !T.k->shutdown);
+    CMD(1000001, "queue_step", L(0), L(1), L(2), L(0));
+    CHECK(T.k->late_count == 1);
+    t_run(1500000);
+    CHECK(t_count(-1) == 1 && T.edges[20] == 4);
+    t_run(2000000);
+    CHECK(t_count(-1) == 2 && T.k->late_count == 0 && !T.k->shutdown);
+    t_too_close = "Timer too close";
 }
 
 static void test_outputs(void)
