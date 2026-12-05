@@ -516,13 +516,30 @@ fn from_adb(m: &Machine, s: &mut Seen) -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     let st = l.state.lock().unwrap();
-    if !st.started || st.way != "adb" {
+    seen_of_link(&st, s)
+}
+
+/// What the link has seen, into `s`; false where the link does not reach the printer. Where it
+/// does (its program said something, or Klipper's socket took the connection): Klipper's own
+/// word or none - never Creality's service, which calls Klipper ready from temperatures (it did
+/// while klippy hung at "Resetting MCU...").
+fn seen_of_link(st: &LinkState, s: &mut Seen) -> bool {
+    if !st.started && !st.up {
         return false;
     }
     s.via = "adb".into();
     let o = &st.status;
-    if !st.up || !o["webhooks"].is_object() {
+    if st.way == "log" {
         s.klippy = Some("disconnected".into());
+        s.klippy_message = "Klipper's socket does not open (its log is followed)".into();
+        return true;
+    }
+    if !st.up || !o["webhooks"].is_object() {
+        s.klippy = Some(if st.up { "startup" } else { "disconnected" }.into());
+        if st.up {
+            // connected, and Klipper has not answered (busy or hung: its socket still takes connections)
+            s.klippy_message = "Klipper's socket answers nothing yet".into();
+        }
         return true;
     }
     s.klippy = o["webhooks"]["state"].as_str().map(str::to_string);
@@ -907,6 +924,10 @@ pub fn speedups(m: &Machine) -> Vec<String> {
     out
 }
 
+/// How long a print sent through Creality's service may take to begin before Klipper is told
+/// to print it itself.
+const START_WAIT: Duration = Duration::from_secs(60);
+
 /// Uploads a G-code file, starts it, waits until it has ended and, with `logs`, collects the
 /// logs there: {"state": complete|cancelled|error|klipper-error|off|timeout|not-ready|refused,
 /// "ok", "file", "seconds" (all of it, wall clock), "print_seconds" (Klipper's), "errors": [...],
@@ -985,7 +1006,27 @@ pub fn run_test(id: &str, t: &Test, messages: Option<&dyn Fn(&Machine, f64) -> R
                 let stored = mk.upload(&upload, false)?;
                 mk.start(&stored)
             }
-            None => m.lan("send", &upload.to_string_lossy()).map(drop),
+            None => {
+                let sent = m.lan("send", &upload.to_string_lossy())?;
+                // Creality's service hands the print to the screen app, which does not start it
+                // while its first-start pages are not done (a fresh K1 stayed at standby): then
+                // Klipper is told itself, as `gcode SDCARD_PRINT_FILE` does
+                let stored = sent["name"].as_str().unwrap_or(&name).rsplit('/').next().unwrap_or(&name).to_string();
+                let until = Instant::now() + START_WAIT;
+                loop {
+                    let s = look(&m);
+                    let changed = s.print != before.print || s.file != before.file || s.total_duration != before.total_duration;
+                    if s.print_in(&["printing", "paused"]) || (changed && s.print_in(&ENDED)) {
+                        return Ok(());
+                    }
+                    if Instant::now() >= until {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                say(&format!("not begun through Creality's service within {} s: SDCARD_PRINT_FILE FILENAME=\"{stored}\"", START_WAIT.as_secs()));
+                m.gcode(&format!("SDCARD_PRINT_FILE FILENAME=\"{stored}\"")).map(drop)
+            }
         }
     })();
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1073,6 +1114,37 @@ mod tests {
         assert_eq!(judge(Want::Off, &shut), Verdict::NotYet);
         assert_eq!("print-done".parse::<Want>().unwrap(), Want::PrintDone);
         assert!("later".parse::<Want>().is_err());
+    }
+
+    /// The Klipper link's word: once it reaches the printer, never "ready" without Klipper's own
+    /// (Creality's service is not asked then); a link that reaches nothing leaves it to that service.
+    #[test]
+    fn the_links_word() {
+        let look = |st: &LinkState| {
+            let mut s = Seen { running: true, asked: true, ..Seen::default() };
+            let used = seen_of_link(st, &mut s);
+            (used, s)
+        };
+        // nothing came yet: the link does not reach the printer
+        assert!(!look(&LinkState::default()).0);
+        // the socket took the connection and Klipper answers nothing (klippy hung, its reactor stopped)
+        let (used, s) = look(&LinkState { up: true, status: json!({}), way: "adb", ..LinkState::default() });
+        assert!(used);
+        assert_eq!(s.klippy.as_deref(), Some("startup"));
+        assert_eq!(judge(Want::Ready, &s), Verdict::NotYet);
+        // no socket, Klipper's log followed
+        let (used, s) = look(&LinkState { started: true, way: "log", ..LinkState::default() });
+        assert!(used);
+        assert_eq!(judge(Want::Ready, &s), Verdict::NotYet);
+        // no socket yet
+        let (used, s) = look(&LinkState { started: true, way: "adb", ..LinkState::default() });
+        assert!(used && s.klippy.as_deref() == Some("disconnected"));
+        // Klipper's state
+        let st = LinkState { started: true, up: true, way: "adb",
+                             status: json!({"webhooks": {"state": "ready"}, "print_stats": {"state": "standby"}, "idle_timeout": {"state": "Idle"}}), ..LinkState::default() };
+        let (used, s) = look(&st);
+        assert!(used && s.via == "adb");
+        assert_eq!(judge(Want::Idle, &s), Verdict::There);
     }
 
     #[test]
