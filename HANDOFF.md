@@ -11535,3 +11535,71 @@ via adb into /tmp/klippy_uds, bin/uds_gcode.py), stall-k1c, stall-c5, ffj-k1c, f
 Lessons: Python's buffered reader serves a seek inside its buffer from memory - read shared files with buffering=0
 (my first clock samples were stale). An exported GIT_INDEX_FILE applies to every repository a script touches: my first
 35059a0 (fd715d0) lost two patch sections that way, amended within two minutes.
+
+## Simulated chips: the K1 family's CFS-C meshes re-checked; the BTT Eddy simulated (2026-12-04)
+
+Work folder ~/scribbler-work/src/simchip3-work (NOTES.txt; runs2/ the logs and results; bin/kgc.sh, kq.sh - G-code /
+a status query over our adb -, bin/kdump.sh - the Eddy's LDC1612 readings through Klipper's ldc1612/dump_ldc1612 -,
+bin/mkpatch.sh, commit-mine.sh, rebase.sh - the private tree and the private-index commits).
+
+**The CFS-C meshes with the endstop fix (5cfddd6)**, stock BED_MESH_CALIBRATE 7 x 7, a flat bed in the World (no tilt,
+no bow), no speed-ups in homing or meshing. The World's bed is flat, so a perfect mesh is flat: the spread is the error.
+
+| | simulated | emulated |
+|---|---|---|
+| K1 Max (test-k1max-cfsc) | -0.059..0.018, mean -0.019, sd 0.020; 9 min; 53 descents for 49 points; load 11-24 | -0.078..0.073, mean -0.030, sd 0.026; 25 min; 79 descents; load 13-21 |
+| K1C (test-k1c-cfsc) | -0.025..0.061, mean +0.024, sd 0.017; 6.5 min; 53 descents; load 8-20 | -0.080..0.039, mean -0.026, sd 0.027; 22 min; 63 descents; load 19-32 |
+
+(K1 Max on a private build of cce6668 + the fix; K1C on the installed emulators of 17:43.) Before the fix the K1 Max read
+simulated -0.025..0.051 (mean +0.010, sd 0.019), emulated -0.124..0.067 (sd 0.035, 30 min under heavy load).
+Neither shows a shape (the bed has none); the simulated chips scatter less, and the emulated one's wide range of before
+was the load. **Why the emulated chips scatter more** (likely, not proven): the emulated board's HX711
+(printer_boards.c gauge_clock) starts its next conversion when it is read, so the four gauges, read in one pass of the
+bed firmware's loop, stay in step - the firmware's "which gauge touched" is cleared by the next gauge's reading in the
+same pass, the probe is thrown out and repeated (emulated K1 Max: 30 repeats of 79, simulated 4 of 53) - the fault the
+simulated gauges had until b34a7be. A real HX711 converts on its own oscillator whatever the reads; making the board's
+do so (each gauge on its own phase and a slightly different rate) is the fix to try, for every K1 printer emulated.
+The means (the mesh against the Z found by G28) differ by up to 0.05 between the two on the K1C - not chased.
+Found on the way: Creality's serialhdl NoneType crash at a start (emulated K1 Max, emulated K1C; FIRMWARE_RESTART); once
+the first G28 after it left the axes unhomed ("Must home axis first"). The K1C's klippy hung at check_fw "Resetting
+MCU..." 3 starts in a row with my private arm build of 5cfddd6 next to the installed mipsel of 16:51 (built from another
+tree) - with matching installed emulators it started every time: most likely the mix, not the firmware.
+
+**The BTT Eddy simulated** - e2cf953 (engine), 4efe55d (launcher).
+- Engine (klipper_sim_ldc1612.c.inc): Klipper's I2C (config_i2c, i2c_set_bus by the dictionary's i2c_bus and its
+  BUS_PINS_<name>, i2c_set_sw_bus, i2c_write, i2c_read) and the LDC1612's commands (query_ldc1612: STATUS, then DATA0
+  read over the bus; 12 samples to a sensor_bulk_data; query_status_ldc1612; ldc1612_setup_home and
+  query_ldc1612_home_state - a reading is looked at once its reads are done, after the bus's time, as on the chip). The
+  sensor is the board's own model (scribbler_ldc1612.h) through a new KsHw.i2c hook: the same coil, noise and
+  conversion timing as for the emulated RP2040. Board side: the .uf2 read as the flash it writes, the RP2040's own
+  serial number (16 hex digits), its ADC inputs and temperature sensor; the USB descriptor table found at RAM addresses
+  (the RP2040 build copies itself to RAM). test_ldc1612 in the stand-alone engine test.
+- Launcher: `scribbler attach ID btt-eddy kind=firmware|simulated` (btt-eddy's "kinds" in attachments.json); the kind
+  is in the probe's record and the run's description, and the runner starts the attached chip that way whatever the
+  printer's `chips` (no kind: as `chips` says). Switching: detach, attach with the other kind.
+- Not modelled: eddy-ng's *_ng commands (SimpleAF's other Eddy path) - the chip stops with an error naming them.
+
+**SEEN, simulated vs emulated Eddy**, same session, printer test-eddy-k1c-sim from golden eddy-k1c-btteddy (SimpleAF,
+btteddy), the K1C's own chips emulated, no speed-ups, load 3-9:
+
+| | simulated | emulated |
+|---|---|---|
+| Klipper ready, [mcu eddy] | yes, "Configured MCU 'eddy' (1024 moves)" | the same |
+| LDC1612 at 22.5 / 2.6 mm (coil model 3000022 / 3065720 Hz) | 3000024 / 3065720, sd 19-20 Hz | 3000022 / 3065721, sd 18-20 |
+| at Klipper Z 1 / 3 / 10 (each against the model at its gap) | +0.7 / +2.8 / -0.3 Hz | +2.7 / -1.1 / +0.6 Hz |
+| BTTEDDY_CALIBRATE_DRIVE_CURRENT | 15 | 15 |
+| BTTEDDY_CURRENT_CALIBRATE (paper test: nozzle at 0.100 by the World, ACCEPT) | stddev 19.060 in 1125 queries; Z 0.05 -> 3064368 Hz | 18.826 in 1124; 3064376 Hz |
+| SAVE_CONFIG (the Eddy reset by restart_method command) | reconnected, ready | the same |
+| G28 on the Eddy: Klipper 7.000, the nozzle | 7.095 | 7.081 (7.096 on 2026-12-03) |
+| PROBE_ACCURACY 5 | 2.0044, range 0.0008 | 2.0187, range 0.0016 |
+| rapid scan 20 x 20 at 200 mm/s, bed tilt 0.4 / -0.2, bow 0.15: shape error | rms 0.0100, max 0.0203, offset -0.158, 29 s | rms 0.0107, max 0.0219, offset -0.166, 31 s |
+
+The emulated Eddy's G28 and PROBE sat 0.014 mm apart from the simulated one today (and from its own 7.096 of yesterday):
+its trigger time, with the emulators of today's board-watch change - not chased.
+
+**Left**: eddy-ng on the simulated Eddy (its *_ng commands); the board's HX711 free-running (above); `scribbler help`
+still says btt-eddy is "not built yet" (main.rs, not mine to edit today); the window's "Fit a probe" has no btt-eddy;
+the Eddy's chip is not in `status`'s chips list (it is in the run's description only).
+Checks: KLIPPER_SIM_TEST 233/0, KLIPPER_SIM_USB_TEST 59/0, PRINTER_BOARDS_TEST 103/0 on e2cf953's tree (its qemu/ the
+same bytes as my private arm build); cargo test core 239/0 on 4efe55d's tree. Printers of mine, off: test-k1max-cfsc and
+test-k1c-cfsc (chips=simulated, fast_heat=on), test-eddy-k1c-sim (Eddy kind=firmware; the bed was tilted by `control` for the scan).
