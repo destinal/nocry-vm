@@ -11364,3 +11364,68 @@ d4d3676, probing at speed) - for the board-watch job to look at; the third passe
   The "fast" preset still sets skip_bed_mesh, not fake_mesh: owner's call.
 - Moonraker's update manager will show Klipper "dirty" on SimpleAF while the files are in its
   git tree.
+
+## Simulated chips on the Creator 5, finished: the probe spread, late timers, the boot stage, the camera's id; PROVEN (2026-12-04)
+
+Follows "Simulated chips: the Creator 5 / 5 Pro's four chips" above. Commits 5cfddd6 (end switch
+next_clock), a800fbe (N32 reset command), 9dbc5e7 (Kalico's counted late timers), 14e35ee (camera
+id 05a3:9230), aaef108 (PROVEN: flashforge-creator5-pro, flashforge-creator5). Work folder
+~/scribbler-work/src/c5sim-work (runs/, tools/c5trace.py, tools/hunks.py). Printers "test - c5sim"
+(Pro) and "test - c5sim plain" (Creator 5, made from the same OpenCreator image with model
+flashforge-creator5), both chips=simulated, fast_heat=on, left stopped. CPUs 5-9.
+
+**The probe spread was not timing between processes.** Traced end to end (a private build writing
+the mainboard's Z steps, the eBoard's eddy samples and the trsyncs with the shared clock's time):
+the eBoard's detector triggered at the same height every time (-26/-27 Z steps, ten of ten) and the
+mainboard's steps and the eBoard's samples agreed to the step. The spread was Klipper's reckoning
+of the trigger: it takes endstop_query_state's next_clock less rest_ticks as the trigger time, and
+the engine answered with the time of the question once the timer had run out - every trigger as
+late as Klipper asked. Now the firmware's nextwake (the look after the first match + rest_ticks).
+This changes every simulated chip's end switches (K1 family, KE, CR-10 SE, SV08, U1 heads).
+| PROBE_ACCURACY SAMPLES=10, 130/130, no speed-ups | stddev |
+|---|---|
+| Pro, before | 0.0073 / 0.0031 / 0.0061 (single probes to -0.030; earlier -0.048) |
+| Pro, after (5 runs) | 0.00048 / 0.0 / 0.00051 / 0.00042, range <= 1 Z step; median -0.0052 |
+| Creator 5, after | 0.0013 (one probe -0.0094) |
+| emulated (earlier job) | ~0.001 |
+Re-checked, simulated fixed / simulated before / emulated (golden copies, removed or left off as
+"test - c5reg ..."): KE G28+PROBE - World end position identical in all three; K1C SimpleAF
+(load cell, not an end switch) PROBE after 4x G28 Z: 0.0697 / 0.0708 mean, emulated 0.0664
+(single run); its sensorless X/Y home World Y 112.806 fixed = emulated, 112.800 before; K1C stock
+prtouch 5x5 mesh means 0.192 / 0.199 / 0.223 (sd 0.006-0.014). CR-10 SE not re-run.
+
+**Kalico's C5 builds don't stop on "Timer too close"** (their public src/sched.c at d949eb53: a late
+timer runs 2 us from now, counted, "Timer too close count=%u" at most once a second). The engine
+stopped the chip ("MCU 'mcu' shutdown: ?65535" - no such static string in Kalico's dictionary),
+seen twice at host load 34-80 with Klipper's commands 29-330 ms late (at Klipper's start; at the
+start of SHAPER_CALIBRATE). Now counted and reported as the firmware does. With the board-watch
+change (35059a0) and a busy host such late commands still happen; the C5 then goes on.
+
+**FIRMWARE_RESTART**: the N32s' reset command now does what both firmware sets do (eBoard and
+heaterBoard: 0x1234 in BKP DR1, their stage starts the program at once; then n32_reset), and the
+levelBoard's boot stage has the line again until Kalico wakes it. SEEN: ready 92 s after, G28.
+
+**Camera**: identity=flashforge is 05a3:9230, bcdDevice 0x1224 (OpenCreator's docs; its installer
+reads the firmware version from bcdDevice and would try to flash 1224 -> 1226 - the emulated
+camera does not take it: a warning, the install goes on). Maker string unknown, stays ours. SEEN
+behind the hub (1-1.1) and with usb_composite=on (2-1): video0 "Integrated Camera: Integrated C",
+OpenCreator's ustreamer on it. composite.rs's module doc still says 1d6b:0102 (another job was in
+that file; told main).
+
+**SEEN on the Pro, all simulated**: G28, T1-T3-T0, c5-two-tools.gcode by run-test complete (fast
+heating); SHAPER_CALIBRATE X mzv 51.6 Hz, Y mzv 41.0 Hz (emulated 51.4 / 39.6); C5_CALIBRATE_OFFSETS
+BUILDPLATE_REMOVED=1 TOOL=ALL SAVE=0: tools' XY within 0.008 mm of the emulated run, Z over the
+reference 2.543/2.553/2.495/2.527 (emulated 2.537/2.544/2.483/2.515); heat-up without fast heating
+T0 24 -> 80 C 42 s, bed -> 45 C 71 s. **Creator 5**: G28, PROBE_ACCURACY, tool changes, the same
+print complete.
+
+**Left / mind**
+- The levelBoard's reference Z itself: -2.2819 simulated vs -2.0115 in the emulated run (another
+  printer, another day); the tools' Z over it agree, so the offsets do. Not chased.
+- The plain Creator 5's very first start: "mcu 'eboard': Unable to connect" - OpenCreator's wake
+  script (load 40) woke the eBoard only after Klipper gave up; the second start was fine. Right
+  after "ready" a G28 can say "Missing dock confirmation for T0..T3" for some seconds (both models).
+- SHAPER_CALIBRATE was done with fast heating off/on irrelevant; flow calibration (pa_action) and
+  FlashForge's stock chip firmware still not tried simulated.
+- Committed tree (14e35ee): all four emulators built; engine test 233/233, PRINTER_BOARDS_TEST
+  103/103, scribbler_uvc test, cargo test core 237 passed. describe-all and chip-check not run.
