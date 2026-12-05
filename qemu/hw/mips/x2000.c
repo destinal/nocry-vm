@@ -309,10 +309,14 @@ void x2000_init(MachineState *ms)
         qdev_realize_and_unref(card, qdev_get_child_bus(DEVICE(s->msc[0]), "sd-bus"), &error_fatal);
     }
 
-    /* six I2C controllers (Synopsys DesignWare); the X2600 has four */
+    /*
+     * six I2C controllers (Synopsys DesignWare); the X2600 has four.  Their FIFOs hold 64
+     * entries (Ingenic's SDK: CONFIG_I2C_FIFO_LEN=64 for the X2000 and X2600 boards).
+     */
     for (n = 0; n < s->soc->ni2c; n++) {
         DeviceState *dev = qdev_new(TYPE_DESIGNWARE_I2C);
 
+        qdev_prop_set_uint32(dev, "fifo-depth", 64);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, X2000_I2C + n * 0x1000);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[s->soc->irq_i2c0 - n]);

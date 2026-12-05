@@ -1034,6 +1034,441 @@ index c879e50..9d32e06 100644
          break;
      case TWI_EFR_REG:
          s->efr = value & TWI_EFR_MASK;
+diff --git a/hw/i2c/designware_i2c.c b/hw/i2c/designware_i2c.c
+index daa9714..3b21288 100644
+--- a/hw/i2c/designware_i2c.c
++++ b/hw/i2c/designware_i2c.c
+@@ -9,7 +9,9 @@
+ #include "qemu/osdep.h"
+ 
+ #include "hw/i2c/designware_i2c.h"
++#include "hw/core/qdev-properties.h"
+ #include "migration/vmstate.h"
++#include "qapi/error.h"
+ #include "qemu/log.h"
+ #include "qemu/module.h"
+ #include "qemu/units.h"
+@@ -160,17 +162,24 @@ static void dw_i2c_update_irq(DesignWareI2CState *s)
+     qemu_set_irq(s->irq, !!(intr & DW_IC_INTR_ANY_MASK));
+ }
+ 
++/*
++ * The receive FIFO keeps what was read until the driver takes it, also after the STOP that
++ * ended the read (drivers commonly take the last bytes in the interrupt that reports the STOP).
++ * Reading it empty is an underflow; while the controller is disabled the FIFO is held flushed.
++ */
+ static uint64_t dw_ic_data_cmd_reg_post_read(RegisterInfo *reg, uint64_t value)
+ {
+     DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+ 
+     g_assert(value == 0);
+ 
+-    if (s->status != DW_I2C_STATUS_RECEIVING) {
+-        qemu_log_mask(LOG_GUEST_ERROR,
+-                      "%s: Attempted to read from RX fifo when not in receive "
+-                      "state.\n", DEVICE(s)->canonical_path);
++    g_assert(s->regs[R_DW_IC_RXFLR] == fifo8_num_used(&s->rx_fifo));
++
++    if (fifo8_is_empty(&s->rx_fifo)) {
+         if (s->status != DW_I2C_STATUS_IDLE) {
++            qemu_log_mask(LOG_GUEST_ERROR,
++                          "%s: Attempted to read from an empty RX fifo.\n",
++                          DEVICE(s)->canonical_path);
+             SHARED_ARRAY_FIELD_DP32(s->regs, R_DW_IC_RAW_INTR_STAT,
+                                     DW_IC_INTR_RX_UNDER, 1);
+             dw_i2c_update_irq(s);
+@@ -178,14 +187,6 @@ static uint64_t dw_ic_data_cmd_reg_post_read(RegisterInfo *reg, uint64_t value)
+         return 0;
+     }
+ 
+-    g_assert(s->regs[R_DW_IC_RXFLR] == fifo8_num_used(&s->rx_fifo));
+-
+-    if (fifo8_is_empty(&s->rx_fifo)) {
+-        SHARED_ARRAY_FIELD_DP32(s->regs, R_DW_IC_RAW_INTR_STAT, DW_IC_INTR_RX_UNDER, 1);
+-        dw_i2c_update_irq(s);
+-        return 0;
+-    }
+-
+     s->regs[R_DW_IC_RXFLR]--;
+     if (s->regs[R_DW_IC_RXFLR] <= s->regs[R_DW_IC_RX_TL]) {
+         SHARED_ARRAY_FIELD_DP32(s->regs, R_DW_IC_RAW_INTR_STAT, DW_IC_INTR_RX_FULL, 0);
+@@ -204,6 +205,8 @@ static uint64_t dw_ic_clr_intr_reg_post_read(RegisterInfo *reg, uint64_t value)
+     switch (reg->access->addr) {
+     case A_DW_IC_CLR_INTR:
+         s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_ANY_SW_CLEAR_MASK;
++        /* clearing TX_ABRT clears its source too, and releases the TX FIFO */
++        s->regs[R_DW_IC_TX_ABRT_SOURCE] = 0;
+         break;
+     case A_DW_IC_CLR_RX_UNDER:
+         s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_RX_UNDER_MASK;
+@@ -219,6 +222,7 @@ static uint64_t dw_ic_clr_intr_reg_post_read(RegisterInfo *reg, uint64_t value)
+         break;
+     case A_DW_IC_CLR_TX_ABRT:
+         s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_TX_ABRT_MASK;
++        s->regs[R_DW_IC_TX_ABRT_SOURCE] = 0;
+         break;
+     case A_DW_IC_CLR_RX_DONE:
+         s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_RX_DONE_MASK;
+@@ -256,6 +260,36 @@ static uint64_t dw_ic_intr_stat_reg_post_read(RegisterInfo *reg, uint64_t value)
+     return s->regs[R_DW_IC_RAW_INTR_STAT] & s->regs[R_DW_IC_INTR_MASK];
+ }
+ 
++/* A transfer is under way on the bus: a START was issued and no STOP yet. */
++static bool dw_i2c_transfer_open(DesignWareI2CState *s)
++{
++    return s->status == DW_I2C_STATUS_SENDING ||
++           s->status == DW_I2C_STATUS_RECEIVING;
++}
++
++/*
++ * IC_STATUS follows the FIFOs and the master's state machine.  Commands are carried out as
++ * they are written, so the TX FIFO is always empty (and never full); the master is active
++ * from a START to its STOP.
++ */
++static uint64_t dw_ic_status_reg_post_read(RegisterInfo *reg, uint64_t value)
++{
++    DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
++    uint32_t rxflr = s->regs[R_DW_IC_RXFLR];
++    uint32_t v = R_DW_IC_STATUS_TFE_MASK | R_DW_IC_STATUS_TFNF_MASK;
++
++    if (rxflr) {
++        v |= R_DW_IC_STATUS_RFNE_MASK;
++    }
++    if (rxflr >= s->fifo_depth) {
++        v |= R_DW_IC_STATUS_RFF_MASK;
++    }
++    if (dw_i2c_transfer_open(s)) {
++        v |= R_DW_IC_STATUS_MST_ACTIVITY_MASK | R_DW_IC_STATUS_ACTIVITY_MASK;
++    }
++    return v;
++}
++
+ static uint64_t dw_ic_unsupported_reg_post_read(RegisterInfo *reg, uint64_t value)
+ {
+     DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+@@ -290,28 +324,74 @@ static uint64_t dw_ic_con_reg_pre_write(RegisterInfo *reg, uint64_t value)
+     return value;
+ }
+ 
++static void dw_i2c_flush_rx(DesignWareI2CState *s)
++{
++    s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_RX_FULL_MASK;
++    s->regs[R_DW_IC_RXFLR] = 0;
++    fifo8_reset(&s->rx_fifo);
++}
++
++/* Disabled: a transfer under way ends (a STOP), the FIFOs are held flushed. */
+ static void dw_i2c_reset_to_idle(DesignWareI2CState *s)
+ {
++    if (dw_i2c_transfer_open(s)) {
++        i2c_end_transfer(s->bus);
++    }
+     s->regs[R_DW_IC_ENABLE_STATUS] &= ~R_DW_IC_ENABLE_STATUS_IC_EN_MASK;
+     s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_TX_EMPTY_MASK;
+-    s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_RX_FULL_MASK;
+     s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_RX_UNDER_MASK;
+     s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_RX_OVER_MASK;
+-    s->regs[R_DW_IC_RXFLR] = 0;
+-    fifo8_reset(&s->rx_fifo);
+-    s->regs[R_DW_IC_STATUS] &= ~R_DW_IC_STATUS_ACTIVITY_MASK;
++    dw_i2c_flush_rx(s);
+     s->status = DW_I2C_STATUS_IDLE;
+     dw_i2c_update_irq(s);
+ }
+ 
+-static void dw_ic_tx_abort(DesignWareI2CState *s, uint32_t src)
++/*
++ * A transmit abort: the master issues a STOP if it was on the bus, both FIFOs are flushed and
++ * the TX FIFO is held so until IC_CLR_TX_ABRT (or IC_CLR_INTR) is read.  The controller stays
++ * enabled; the next command after that starts a new transfer.
++ */
++static void dw_ic_tx_abort(DesignWareI2CState *s, uint32_t src, bool on_bus)
+ {
++    if (on_bus) {
++        i2c_end_transfer(s->bus);
++        s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_STOP_DET_MASK;
++    }
+     s->regs[R_DW_IC_TX_ABRT_SOURCE] |= src;
+     s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_TX_ABRT_MASK;
+-    dw_i2c_reset_to_idle(s);
++    dw_i2c_flush_rx(s);
++    s->status = DW_I2C_STATUS_SENDING_ADDRESS;
+     dw_i2c_update_irq(s);
+ }
+ 
++/*
++ * A START, or a repeated START in a transfer under way, with the target address and the
++ * direction of the command; false (and an abort) when no device answers.
++ */
++static bool dw_i2c_start(DesignWareI2CState *s, int recv)
++{
++    s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_START_DET_MASK |
++                                      DW_IC_INTR_ACTIVITY_MASK;
++    if (i2c_start_transfer(s->bus,
++                           ARRAY_FIELD_EX32(s->regs, DW_IC_TAR, ADDRESS), recv)) {
++        dw_ic_tx_abort(s, R_DW_IC_TX_ABRT_SOURCE_7B_ADDR_NOACK_MASK, true);
++        return false;
++    }
++    s->status = recv ? DW_I2C_STATUS_RECEIVING : DW_I2C_STATUS_SENDING;
++    return true;
++}
++
++/* A STOP: the master goes idle, and the next command starts a new transfer with a START. */
++static void dw_i2c_stop(DesignWareI2CState *s)
++{
++    if (s->status == DW_I2C_STATUS_RECEIVING) {
++        i2c_nack(s->bus);       /* the master NACKs the last byte it reads */
++    }
++    i2c_end_transfer(s->bus);
++    s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_STOP_DET_MASK;
++    s->status = DW_I2C_STATUS_SENDING_ADDRESS;
++}
++
+ static void dw_ic_data_cmd_reg_post_write(RegisterInfo *reg, uint64_t value)
+ {
+     DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+@@ -336,48 +416,40 @@ static void dw_ic_data_cmd_reg_post_write(RegisterInfo *reg, uint64_t value)
+         return;
+     }
+ 
+-    /* Send the address if it hasn't been sent yet. */
+     if (s->status == DW_I2C_STATUS_SENDING_ADDRESS) {
+-        int rv = i2c_start_transfer(s->bus,
+-                     ARRAY_FIELD_EX32(s->regs, DW_IC_TAR, ADDRESS), recv);
+-        if (rv) {
+-            dw_ic_tx_abort(s, R_DW_IC_TX_ABRT_SOURCE_7B_ADDR_NOACK_MASK);
++        /* The master is idle: a START. */
++        if (!dw_i2c_start(s, recv)) {
+             return;
+         }
+-        s->status = recv ? DW_I2C_STATUS_RECEIVING : DW_I2C_STATUS_SENDING;
+-    }
+-
+-    /* Send data */
+-    if (!recv) {
+-        int rv = i2c_send(s->bus, FIELD_EX32(value, DW_IC_DATA_CMD, DAT));
+-        if (rv) {
+-            i2c_end_transfer(s->bus);
+-            dw_ic_tx_abort(s, R_DW_IC_TX_ABRT_SOURCE_TXDATA_NOACK_MASK);
++    } else if (value & R_DW_IC_DATA_CMD_RESTART_MASK ||
++               recv != (s->status == DW_I2C_STATUS_RECEIVING)) {
++        /*
++         * A new transfer within this one: asked for with the RESTART bit, or by itself when
++         * the direction changes (a read command after writes, a write after reads) - the
++         * databook's rule, which drivers that write a register's address and then only
++         * queue read commands rely on.  With IC_RESTART_EN a repeated START, without it a
++         * STOP and then a START.
++         */
++        if (s->regs[R_DW_IC_CON] & R_DW_IC_CON_IC_RESTART_EN_MASK) {
++            if (s->status == DW_I2C_STATUS_RECEIVING) {
++                i2c_nack(s->bus);   /* the last byte before the repeated START */
++            }
++        } else {
++            dw_i2c_stop(s);
++        }
++        if (!dw_i2c_start(s, recv)) {
+             return;
+         }
+-        dw_i2c_update_irq(s);
+     }
+ 
+-    /* Restart command */
+-    if (value & R_DW_IC_DATA_CMD_RESTART_MASK &&
+-            s->regs[R_DW_IC_CON] & R_DW_IC_CON_IC_RESTART_EN_MASK) {
+-        s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_RESTART_DET_MASK |
+-                                          DW_IC_INTR_START_DET_MASK |
+-                                          DW_IC_INTR_ACTIVITY_MASK;
+-        s->regs[R_DW_IC_STATUS] |= R_DW_IC_STATUS_ACTIVITY_MASK;
+-        dw_i2c_update_irq(s);
+-
+-        if (i2c_start_transfer(s->bus,
+-                    ARRAY_FIELD_EX32(s->regs, DW_IC_TAR, ADDRESS), recv)) {
+-            dw_ic_tx_abort(s, R_DW_IC_TX_ABRT_SOURCE_7B_ADDR_NOACK_MASK);
++    if (!recv) {
++        /* Send data */
++        if (i2c_send(s->bus, FIELD_EX32(value, DW_IC_DATA_CMD, DAT))) {
++            dw_ic_tx_abort(s, R_DW_IC_TX_ABRT_SOURCE_TXDATA_NOACK_MASK, true);
+             return;
+         }
+-
+-        s->status = recv ? DW_I2C_STATUS_RECEIVING : DW_I2C_STATUS_SENDING;
+-    }
+-
+-    /* Receive data */
+-    if (recv) {
++    } else {
++        /* Receive data */
+         g_assert(s->regs[R_DW_IC_RXFLR] == fifo8_num_used(&s->rx_fifo));
+ 
+         if (!fifo8_is_full(&s->rx_fifo)) {
+@@ -385,26 +457,21 @@ static void dw_ic_data_cmd_reg_post_write(RegisterInfo *reg, uint64_t value)
+             s->regs[R_DW_IC_RXFLR]++;
+         } else {
+             s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_RX_OVER_MASK;
+-            dw_i2c_update_irq(s);
+         }
+ 
+         if (s->regs[R_DW_IC_RXFLR] > s->regs[R_DW_IC_RX_TL]) {
+             s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_RX_FULL_MASK;
+-            dw_i2c_update_irq(s);
+-        }
+-        if (value & R_DW_IC_DATA_CMD_STOP_MASK) {
+-            i2c_nack(s->bus);
+         }
+     }
+ 
+-    /* Stop command */
++    /*
++     * Stop command.  TX_EMPTY stays: it follows the TX FIFO's level, which is at or below
++     * any threshold here (the command was carried out at once).
++     */
+     if (value & R_DW_IC_DATA_CMD_STOP_MASK) {
+-        s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_STOP_DET_MASK;
+-        s->regs[R_DW_IC_STATUS] &= ~R_DW_IC_STATUS_ACTIVITY_MASK;
+-        s->regs[R_DW_IC_RAW_INTR_STAT] &= ~DW_IC_INTR_TX_EMPTY_MASK;
+-        i2c_end_transfer(s->bus);
+-        dw_i2c_update_irq(s);
++        dw_i2c_stop(s);
+     }
++    dw_i2c_update_irq(s);
+ }
+ 
+ static void dw_ic_intr_mask_reg_post_write(RegisterInfo *reg, uint64_t value)
+@@ -436,17 +503,21 @@ static void dw_ic_enable_reg_post_write(RegisterInfo *reg, uint64_t value)
+     s->regs[R_DW_IC_ENABLE] = value & R_DW_IC_ENABLE_ENABLE_MASK;
+ 
+     if (value & R_DW_IC_ENABLE_ABORT_MASK || value & R_DW_IC_ENABLE_TX_CMD_BLOCK_MASK) {
+-        dw_ic_tx_abort(s, R_DW_IC_TX_ABRT_SOURCE_USER_ABRT_MASK);
++        dw_ic_tx_abort(s, R_DW_IC_TX_ABRT_SOURCE_USER_ABRT_MASK,
++                       dw_i2c_transfer_open(s));
+         return;
+     }
+ 
+     if (value & R_DW_IC_ENABLE_ENABLE_MASK) {
++        /*
++         * Enabled: the master is idle (no START until the first command) and the empty TX
++         * FIFO is at or below its threshold.
++         */
+         s->regs[R_DW_IC_ENABLE_STATUS] |= R_DW_IC_ENABLE_STATUS_IC_EN_MASK;
+-        s->regs[R_DW_IC_STATUS] |= R_DW_IC_STATUS_ACTIVITY_MASK;
+-        s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_ACTIVITY_MASK |
+-                                          DW_IC_INTR_START_DET_MASK |
+-                                          DW_IC_INTR_TX_EMPTY_MASK;
+-        s->status = DW_I2C_STATUS_SENDING_ADDRESS;
++        s->regs[R_DW_IC_RAW_INTR_STAT] |= DW_IC_INTR_TX_EMPTY_MASK;
++        if (s->status == DW_I2C_STATUS_IDLE) {
++            s->status = DW_I2C_STATUS_SENDING_ADDRESS;
++        }
+         dw_i2c_update_irq(s);
+     } else if ((value & R_DW_IC_ENABLE_ENABLE_MASK) == 0) {
+         dw_i2c_reset_to_idle(s);
+@@ -458,11 +529,11 @@ static uint64_t dw_ic_rx_tl_reg_pre_write(RegisterInfo *reg, uint64_t value)
+     DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+ 
+     /* Note that a value of 0 for ic_rx_tl indicates a threshold of 1. */
+-    if (value > DESIGNWARE_I2C_RX_FIFO_SIZE - 1) {
++    if (value > s->fifo_depth - 1) {
+         qemu_log_mask(LOG_GUEST_ERROR,
+                       "%s: invalid setting to ic_rx_tl %d\n",
+                       DEVICE(s)->canonical_path, (int)value);
+-        return DESIGNWARE_I2C_RX_FIFO_SIZE - 1;
++        return s->fifo_depth - 1;
+     }
+ 
+     return value;
+@@ -490,11 +561,11 @@ static uint64_t dw_ic_tx_tl_reg_pre_write(RegisterInfo *reg, uint64_t value)
+      * However, the tx threshold is not used in the model because commands are
+      * always sent out as soon as they are written.
+      */
+-    if (value > DESIGNWARE_I2C_TX_FIFO_SIZE - 1) {
++    if (value > s->fifo_depth - 1) {
+         qemu_log_mask(LOG_GUEST_ERROR,
+                       "%s: invalid setting to ic_tx_tl %d\n",
+                       DEVICE(s)->canonical_path, (int)value);
+-        return DESIGNWARE_I2C_TX_FIFO_SIZE - 1;
++        return s->fifo_depth - 1;
+     }
+ 
+     return value;
+@@ -582,6 +653,7 @@ static const RegisterAccessInfo designware_i2c_regs_info[] = {
+     },{ .name  = "DW_IC_STATUS", .addr = A_DW_IC_STATUS,
+         .reset =        0x6,
+         .ro    = 0xffffffff,
++        .post_read = dw_ic_status_reg_post_read,
+     },{ .name  = "DW_IC_TXFLR", .addr = A_DW_IC_TXFLR,
+         .ro    = 0xffffffff,
+     },{ .name  = "DW_IC_RXFLR", .addr = A_DW_IC_RXFLR,
+@@ -661,9 +733,22 @@ static void designware_i2c_enter_reset(Object *obj, ResetType type)
+     DesignWareI2CState *s = DESIGNWARE_I2C(obj);
+     unsigned int i;
+ 
++    /* disabled first, so that resetting IC_DATA_CMD issues no command */
++    if (dw_i2c_transfer_open(s)) {
++        i2c_end_transfer(s->bus);
++    }
++    s->regs[R_DW_IC_ENABLE] = 0;
++    s->status = DW_I2C_STATUS_IDLE;
+     for (i = 0; i < ARRAY_SIZE(s->regs); ++i) {
+         register_reset(&s->regs_info[i]);
+     }
++    /* the FIFOs' depths as built (minus one), the rest as in the table */
++    s->regs[R_DW_IC_COMP_PARAM_1] =
++        (s->regs[R_DW_IC_COMP_PARAM_1] &
++         ~(R_DW_IC_COMP_PARAM_1_RX_FIFO_SIZE_MASK |
++           R_DW_IC_COMP_PARAM_1_TX_FIFO_SIZE_MASK)) |
++        ((s->fifo_depth - 1) << R_DW_IC_COMP_PARAM_1_RX_FIFO_SIZE_SHIFT) |
++        ((s->fifo_depth - 1) << R_DW_IC_COMP_PARAM_1_TX_FIFO_SIZE_SHIFT);
+ 
+     fifo8_reset(&s->rx_fifo);
+ 
+@@ -695,8 +780,6 @@ static void designware_i2c_instance_init(Object *obj)
+     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
+     RegisterInfoArray *reg_array;
+ 
+-    fifo8_create(&s->rx_fifo, DESIGNWARE_I2C_RX_FIFO_SIZE);
+-
+     s->bus = i2c_init_bus(DEVICE(s), "i2c-bus");
+ 
+     memory_region_init(&s->iomem, obj, TYPE_DESIGNWARE_I2C, 4 * KiB);
+@@ -712,6 +795,17 @@ static void designware_i2c_instance_init(Object *obj)
+     sysbus_init_irq(sbd, &s->irq);
+ }
+ 
++static void designware_i2c_realize(DeviceState *dev, Error **errp)
++{
++    DesignWareI2CState *s = DESIGNWARE_I2C(dev);
++
++    if (s->fifo_depth < 2 || s->fifo_depth > 256) {
++        error_setg(errp, "fifo-depth must be 2..256, not %u", s->fifo_depth);
++        return;
++    }
++    fifo8_create(&s->rx_fifo, s->fifo_depth);
++}
++
+ static void designware_i2c_finalize(Object *obj)
+ {
+     DesignWareI2CState *s = DESIGNWARE_I2C(obj);
+@@ -719,6 +813,11 @@ static void designware_i2c_finalize(Object *obj)
+     fifo8_destroy(&s->rx_fifo);
+ }
+ 
++static const Property designware_i2c_properties[] = {
++    DEFINE_PROP_UINT32("fifo-depth", DesignWareI2CState, fifo_depth,
++                       DESIGNWARE_I2C_RX_FIFO_SIZE),
++};
++
+ static void designware_i2c_class_init(ObjectClass *klass, const void *data)
+ {
+     ResettableClass *rc = RESETTABLE_CLASS(klass);
+@@ -726,6 +825,8 @@ static void designware_i2c_class_init(ObjectClass *klass, const void *data)
+ 
+     dc->desc = "Designware I2C";
+     dc->vmsd = &vmstate_designware_i2c;
++    dc->realize = designware_i2c_realize;
++    device_class_set_props(dc, designware_i2c_properties);
+     rc->phases.enter = designware_i2c_enter_reset;
+     rc->phases.hold = designware_i2c_hold_reset;
+ 
 diff --git a/hw/mips/Kconfig b/hw/mips/Kconfig
 index b59cb2f..e886752 100644
 --- a/hw/mips/Kconfig
@@ -2420,6 +2855,27 @@ index ea82ffa..acaebee 100644
  
      /* Time when the last byte was successfully sent out of the tsr */
      uint64_t last_xmit_ts;
+diff --git a/include/hw/i2c/designware_i2c.h b/include/hw/i2c/designware_i2c.h
+index 4d5ff5d..e79f4d6 100644
+--- a/include/hw/i2c/designware_i2c.h
++++ b/include/hw/i2c/designware_i2c.h
+@@ -17,6 +17,7 @@
+ 
+ #define DESIGNWARE_I2C_R_MAX (0x100 / 4)
+ 
++/* the default depth of the FIFOs; a SoC's own is the property "fifo-depth" (up to 256) */
+ #define DESIGNWARE_I2C_RX_FIFO_SIZE 16
+ #define DESIGNWARE_I2C_TX_FIFO_SIZE 16
+ 
+@@ -49,6 +50,8 @@ struct DesignWareI2CState {
+ 
+     /* fifo8_num_used(rx_fifo) should always equal DW_IC_RXFLR */
+     Fifo8    rx_fifo;
++    /* the depth of each FIFO (IC_RX_BUFFER_DEPTH/IC_TX_BUFFER_DEPTH), "fifo-depth" */
++    uint32_t fifo_depth;
+ 
+     DesignWareI2CStatus status;
+ };
 diff --git a/include/hw/net/npcm_gmac.h b/include/hw/net/npcm_gmac.h
 index 23b9841..eecf204 100644
 --- a/include/hw/net/npcm_gmac.h
