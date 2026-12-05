@@ -173,10 +173,12 @@ impl Daemon {
 
 /// A link on the daemon's line: the port for clients, and its stop.
 fn link(d: &Daemon, resets: Option<u16>) -> (u16, Arc<AtomicBool>) {
-    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    // (bound here and handed over: a port let go and bound again could be taken in between)
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
     let stop = Arc::new(AtomicBool::new(false));
     let file = std::env::temp_dir().join(format!("scribbler-adblink-test-{}-{port}.json", std::process::id()));
-    serve(Endpoint::Tcp(d.line), port, resets.map(Endpoint::Tcp), file, stop.clone()).unwrap();
+    serve_on(listener, Endpoint::Tcp(d.line), resets.map(Endpoint::Tcp), file, stop.clone()).unwrap();
     (port, stop)
 }
 

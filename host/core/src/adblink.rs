@@ -218,8 +218,13 @@ fn next(buf: &[u8], limit: u32, only_cnxn: bool) -> Next {
 /// that tells of the board's resets (None: nothing tells), `state_file` where the link's
 /// state is written. Returns at once; the work is in threads of its own.
 pub fn serve(line: Endpoint, port: u16, resets: Option<Endpoint>, state_file: PathBuf, stop: Arc<AtomicBool>) -> std::io::Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
-    let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    serve_on(TcpListener::bind(("127.0.0.1", port))?, line, resets, state_file, stop)
+}
+
+/// `serve` on a port already bound (`listener`): one the system chose (port 0) is known before
+/// the link starts, and no other program can take it in between.
+pub fn serve_on(listener: TcpListener, line: Endpoint, resets: Option<Endpoint>, state_file: PathBuf, stop: Arc<AtomicBool>) -> std::io::Result<()> {
+    let port = listener.local_addr()?.port();
     let sh = Arc::new(Shared { st: Default::default(), changed: Condvar::new(), current: AtomicU64::new(0), stop, reset: AtomicBool::new(false),
                                reconnect: AtomicBool::new(false), state_file, port });
     sh.note(&mut sh.st.lock().unwrap(), "the printer's adb service has not spoken yet");
